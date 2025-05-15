@@ -800,14 +800,17 @@ public class CardEmulationManager
 
     private boolean updateRouteToPreferredSim(Supplier<Integer> getter, Consumer<Integer> setter) {
         String se = mRoutingOptionManager.getSecureElementForRoute(getter.get());
-        if (se.startsWith(RoutingOptionManager.SE_PREFIX_SIM)) {
-            int route =
-                    mRoutingOptionManager.getRouteForSecureElement(
-                            mRoutingOptionManager.getPreferredSim());
-            setter.accept(route);
-            return true;
-        } else {
-            Log.d(TAG, "updateRouteToPreferredSim: ignore");
+        Log.d(TAG, "updateRouteToPreferredSim: requested route=" + se);
+	if (se.startsWith(RoutingOptionManager.SE_PREFIX_SIM)) {
+            int route = mRoutingOptionManager.getRouteForSecureElement(
+                    mRoutingOptionManager.getPreferredSim());
+            // setter.accept(route);
+            // Log.d(TAG, "updateRouteToPreferredSim: new route=" + se);
+            // Skip route update return true;
+            Log.d(TAG, "SKIP updateRouteToPreferredSim: new route=" + se);
+        }
+        else {
+	 Log.d(TAG, "updateRouteToPreferredSim: ignore");
         }
         return false;
     }

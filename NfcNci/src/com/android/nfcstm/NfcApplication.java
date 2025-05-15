@@ -25,6 +25,7 @@ import android.os.Looper;
 import android.os.Process;
 import android.os.UserHandle;
 
+import java.io.File;
 import java.util.Iterator;
 import java.util.List;
 
@@ -59,8 +60,12 @@ public class NfcApplication extends Application {
                 break;
             }
         }
-        if (UserHandle.myUserId() == 0 && isMainProcess) {
+        // Enabling the NFC client service when device node is presence
+        File file = new File("/dev/st21nfc");
+        if (file.exists()) {
+	if (UserHandle.myUserId() == 0 && isMainProcess) {
             mNfcService = new NfcService(this, new NfcInjector(this, Looper.myLooper()));
         }
     }
+  }
 }
