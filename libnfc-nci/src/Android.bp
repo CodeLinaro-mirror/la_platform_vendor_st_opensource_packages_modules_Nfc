@@ -15,6 +15,7 @@ cc_library {
         },
     },
     name: "libstnfc-nci",
+    owner: "st",
     system_ext_specific: true,
     shared_libs: [
         "libcutils",
@@ -123,6 +124,7 @@ cc_library {
     generated_sources: ["statslog_st_nfc.cpp"],
     generated_headers: ["statslog_st_nfc.h"],
     export_generated_headers: ["statslog_st_nfc.h"],
+    system_ext_specific: true,
     shared_libs: [
         "libstatssocket",
     ],

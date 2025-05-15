@@ -8,6 +8,8 @@ STM_SYSTEM_NFC += libstnfc_nci_jni
 STM_SYSTEM_NFC += com.st.android.nfc_extensions
 STM_SYSTEM_NFC += com.st.android.nfc_extensions.xml
 STM_SYSTEM_NFC += com.android.nfc_extras
+STM_SYSTEM_NFC += StNfcExtensionService
+STM_SYSTEM_NFC += NfcOverlaySt
 
 ifeq ($(strip $(TARGET_USES_QSSI_STM_NFC)),true)
 PRODUCT_COPY_FILES += \

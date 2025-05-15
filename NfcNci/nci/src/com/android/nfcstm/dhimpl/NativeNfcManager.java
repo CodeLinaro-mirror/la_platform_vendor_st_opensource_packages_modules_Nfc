@@ -704,6 +704,11 @@ public class NativeNfcManager implements DeviceHost {
         mListener.onEeListenActivated(isActivated);
     }
 
+   // TZ secure zone notification reported from HAL to Disable NFC
+    private void notifyTZNfcSecureZoneReported() {
+        mListener.onTZNfcSecureZoneReported();
+    }
+
     @Override
     public native void setDiscoveryTech(int pollTech, int listenTech);
 

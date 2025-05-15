@@ -12,6 +12,11 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
+ *
+ * Changes from Qualcomm Innovation Center are provided under the following license:
+ *
+ * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * SPDX-License-Identifier: BSD-3-Clause-Clear
  */
 
 #include <android-base/logging.h>
@@ -50,6 +55,7 @@
 using android::base::StringPrintf;
 
 extern tNFA_DM_DISC_FREQ_CFG* p_nfa_dm_rf_disc_freq_cfg;  // defined in stack
+extern bool nfc_sec_flag;
 namespace android {
 extern bool gIsTagDeactivating;
 extern bool gIsSelectingRfInterface;
@@ -117,6 +123,7 @@ jmethodID gCachedNfcManagerOnRestartRfDiscovery;
 jmethodID gCachedNfcManagerOnObserveModeDisabledInFirmware;
 jmethodID gCachedNfcManagerOnObserveModeEnabledInFirmware;
 jmethodID gCachedNfcManagerNotifyEndpointRemoved;
+jmethodID gCachedNfcManagerNotifyTZNfcSecureZoneReported;
 
 const char* gNativeNfcTagClassName = "com/android/nfcstm/dhimpl/NativeNfcTag";
 const char* gNativeNfcManagerClassName =
@@ -836,6 +843,9 @@ static jboolean nfcManager_initNativeStruc(JNIEnv* e, jobject o) {
   gCachedNfcManagerOnObserveModeEnabledInFirmware =
       e->GetMethodID(cls.get(), "onObserveModeEnabledInFirmware", "()V");
 
+  gCachedNfcManagerNotifyTZNfcSecureZoneReported =
+      e->GetMethodID(cls.get(), "notifyTZNfcSecureZoneReported", "()V");
+
   if (nfc_jni_cache_object(e, gNativeNfcTagClassName, &(nat->cached_NfcTag)) ==
       -1) {
     LOG(ERROR) << StringPrintf("%s: fail cache NativeNfcTag", __func__);
@@ -1057,6 +1067,23 @@ void nfaDeviceManagementCallback(uint8_t dmEvent,
           eventData->power_sub_state.status);
       SyncEventGuard guard(sNfaSetPowerSubState);
       sNfaSetPowerSubState.notifyOne();
+    } break;
+
+    case NFA_DM_TZ_SECURE_ZONE_DISABLE_NFC_EVT:/*TZ Secure Zone entry event to Disable NFC*/ {
+      LOG(DEBUG) << StringPrintf("%s: NFA_DM_TZ_SECURE_ZONE_DISABLE_NFC_EVT; received from TZ and disabling NFC", __func__);
+      struct nfc_jni_native_data* nat = getNative(NULL, NULL);
+      JNIEnv* t = NULL;
+      ScopedAttach attach(nat->vm, &t);
+      if (t == NULL) {
+        LOG(ERROR) << StringPrintf("%s; jni env is null, crashing NFC service", __func__);
+        //PowerSwitch::getInstance().initialize(PowerSwitch::UNKNOWN_LEVEL);
+        //////////////////////////////////////////////
+        // crash the NFC service process so it can restart automatically
+        abort();
+      } else {
+        t->CallVoidMethod(nat->manager,
+                          android::gCachedNfcManagerNotifyTZNfcSecureZoneReported);
+      }
     } break;
     default:
       LOG(DEBUG) << StringPrintf("%s: unhandled event", __func__);

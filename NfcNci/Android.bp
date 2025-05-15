@@ -72,10 +72,10 @@ java_defaults {
 android_app {
     name: "Nfc_st",
     defaults: ["NfcNciDefaults_st"],
-    overrides: [
-        "Nfc",
-        "NfcNci",
-    ],
+    //overrides: [
+        //"Nfc",
+       // "NfcNci",
+    //],
     certificate: "platform",
     sdk_version: "core_platform",
     srcs: [

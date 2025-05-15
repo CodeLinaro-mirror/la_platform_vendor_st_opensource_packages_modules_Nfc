@@ -16,6 +16,15 @@
  *
  ******************************************************************************/
 
+ /******************************************************************************
+ *
+ *  Changes from Qualcomm Innovation Center are provided under the following license:
+ *
+ *  Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ *  SPDX-License-Identifier: BSD-3-Clause-Clear
+ *
+ ******************************************************************************/
+
 /******************************************************************************
  *
  *  This file contains the Near Field Communication (NFC) API function
@@ -192,9 +201,10 @@ enum {
   NFC_NFCC_TRANSPORT_ERR_REVT,      /* 16 NCI Tranport error            */
   NFC_NFCC_POWER_OFF_REVT,          /* 17 NFCC turned off               */
   NFC_SET_POWER_SUB_STATE_REVT,     /* 18 Set power sub state response  */
-  NFC_NFCEE_PL_CONTROL_REVT,        /* NFCEE Power/Link Ctrl response*/
-  NFC_NFCEE_STATUS_REVT             /* NFCEE Status Notification     */
+  NFC_NFCEE_PL_CONTROL_REVT,        /* 19 NFCEE Power/Link Ctrl response*/
+  NFC_NFCEE_STATUS_REVT,            /* 20 NFCEE Status Notification     */
                                     /* First vendor-specific rsp event  */
+  NFC_TZ_SECURE_ZONE_DISABLE_NFC_REVT  /* 21 TZ secure zone event to switch OFF NFC */
 };
 typedef uint16_t tNFC_RESPONSE_EVT;
 

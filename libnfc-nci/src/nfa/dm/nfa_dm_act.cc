@@ -17,6 +17,14 @@
  ******************************************************************************/
 
 /******************************************************************************
+ *  Changes from Qualcomm Innovation Center are provided under the following license:
+ *
+ *  Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ *  SPDX-License-Identifier: BSD-3-Clause-Clear
+ *
+ ******************************************************************************/
+
+/******************************************************************************
  *
  *  This file contains the action functions for device manager state
  *  machine.
@@ -404,6 +412,12 @@ static void nfa_dm_nfc_response_cback(tNFC_RESPONSE_EVT event,
     case NFC_RF_COMM_PARAMS_UPDATE_REVT:
       conn_evt.status = p_data->status;
       nfa_dm_conn_cback_event_notify(NFA_UPDATE_RF_PARAM_RESULT_EVT, &conn_evt);
+      break;
+
+    case NFC_TZ_SECURE_ZONE_DISABLE_NFC_REVT:
+      dm_cback_data.rf_field.status = NFA_STATUS_OK;
+      dm_cback_data.rf_field.rf_field_status = p_data->rf_field.rf_field;
+      (*nfa_dm_cb.p_dm_cback)(NFA_DM_TZ_SECURE_ZONE_DISABLE_NFC_EVT, &dm_cback_data);
       break;
 
     default:
@@ -1880,6 +1894,8 @@ std::string nfa_dm_nfc_revt_2_str(tNFC_RESPONSE_EVT event) {
       return "NFC_NFCC_POWER_OFF_REVT";
     case NFC_NFCEE_STATUS_REVT:
       return "NFC_NFCEE_STATUS_REVT";
+    case NFC_TZ_SECURE_ZONE_DISABLE_NFC_REVT:
+      return "NFC_TZ_SECURE_ZONE_DISABLE_NFC_REVT";
     default:
       return "unknown revt";
   }
