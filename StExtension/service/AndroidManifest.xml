@@ -28,7 +28,7 @@
     <application
         android:label="@string/app_name"
         android:directBootAware="true"
-        android:persistent="true"
+        android:persistent="false"
         android:persistentWhenFeatureAvailable="android.hardware.nfc.any"
         android:supportsRtl="true">
         <service
