@@ -2570,6 +2570,20 @@ public class NfcService implements DeviceHostListener, ForegroundUtils.Callback 
             return roleHolders.isEmpty() ? null : roleHolders.get(0);
         }
 
+        //@Override
+        public boolean isPowerSavingModeSupported() {
+		return true;
+        }
+
+        //@Override
+        public boolean isPowerSavingModeEnabled() {
+		return true;
+        }
+
+        //@Override
+        public void setPowerSavingMode(boolean enabled) {
+        }
+
         @Override
         public int pausePolling(long timeoutInMs) {
             NfcPermissions.enforceAdminPermissions(mContext);
@@ -6240,7 +6254,7 @@ public class NfcService implements DeviceHostListener, ForegroundUtils.Callback 
                     } else if (action.equals(Intent.ACTION_USER_UNLOCKED)
                         //    && mFeatureFlags.enableDirectBootAware())
                         ) {
-                        // If this is first unlock after upgrading to NFC stack that is direct boot
+			// If this is first unlock after upgrading to NFC stack that is direct boot
                         // aware,
                         // migrate over the data from CE directory to DE directory for access before
                         // user

@@ -356,7 +356,8 @@ public class RoutingTableParser {
                                 info.mType,
                                 info.mNfceeId,
                                 RoutingOptionManager.getInstance()
-                                        .getSecureElementForRoute((int) info.mNfceeId & 0xFF)));
+				        .getSecureElementForRoute((int) info.mNfceeId & 0xFF),
+			        info.mPowerState));
             }
             // ST21NFC(end)
         }

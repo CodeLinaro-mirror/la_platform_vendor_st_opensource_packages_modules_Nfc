@@ -1104,6 +1104,18 @@ public class CardEmulationManager
         }
 
         @Override
+        public List<String> getPollingLoopPatternFiltersForService(
+                int userId, ComponentName service) throws RemoteException {
+                    // Default Implmentation
+        }
+
+        @Override
+        public List<String> getPollingLoopFiltersForService(
+                int userId, ComponentName service) throws RemoteException {
+                    // Default Implmentation
+        }
+
+        @Override
         public boolean setOffHostForService(int userId, ComponentName service, String offHostSE) {
             NfcPermissions.validateUserId(userId);
             NfcPermissions.enforceUserPermissions(mContext);
