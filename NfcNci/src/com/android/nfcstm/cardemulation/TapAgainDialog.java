@@ -85,7 +85,8 @@ public class TapAgainDialog extends AlertActivity implements DialogInterface.OnC
         mReceiver = new AtomicReference<BroadcastReceiver>(receiver);
         IntentFilter filter = new IntentFilter(ACTION_CLOSE);
         filter.addAction(Intent.ACTION_SCREEN_OFF);
-        registerReceiver(receiver, filter);
+        /* cts-v-host fix */
+        registerReceiver(receiver, filter, RECEIVER_EXPORTED);
 
         View view = getLayoutInflater().inflate(com.android.nfcstm.R.layout.tapagain, null);
         Toolbar toolbar = (Toolbar) view.findViewById(com.android.nfcstm.R.id.tap_again_toolbar);
