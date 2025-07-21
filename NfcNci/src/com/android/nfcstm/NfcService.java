@@ -2478,6 +2478,12 @@ public class NfcService implements DeviceHostListener, ForegroundUtils.Callback 
         }
 
         @Override
+        public int emulateNfcATag(boolean setConfig, int bitFrameSdd, int platformConfig,
+                int selInfo, byte[] nfcid1, int rats, byte[] histBytes) {
+                return 0;
+        }
+
+        @Override
         public boolean setObserveMode(boolean enable, String packageName) {
             synchronized (NfcService.this) {
                 mNfcPermissions.checkPackage(Binder.getCallingUid(), packageName);

@@ -1363,7 +1363,8 @@ public class CardEmulationManager
 
         @Override
         public void overwriteRoutingTable(
-                int userHandle, String aids, String protocol, String technology, String sc, String extraParam) {
+                int userHandle, String aids, String protocol, String technology, String sc,
+                    String extraParam, String extraparam2) {
             Log.d(
                     TAG,
                     "overwriteRoutingTable(): userHandle: "
