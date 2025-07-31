@@ -2572,18 +2572,17 @@ public class NfcService implements DeviceHostListener, ForegroundUtils.Callback 
 
         //@Override
         public boolean isPowerSavingModeSupported() {
-		return true;
+            return true;
         }
 
         //@Override
         public boolean isPowerSavingModeEnabled() {
-		return true;
+            return true;
         }
 
         //@Override
-        public boolean setPowerSavingMode(boolean enabled) {
-                return true;
-	}
+        public void setPowerSavingMode(boolean enabled) {
+        }
 
         @Override
         public int pausePolling(long timeoutInMs) {
@@ -3602,7 +3601,7 @@ public class NfcService implements DeviceHostListener, ForegroundUtils.Callback 
                             () -> {
                                 synchronized (NfcService.this) {
                                     if (isPowerSavingModeCmd(gid, oid, payload)) {
-                                        boolean status = setPowerSavingMode(payload[1] == 0x01);
+                                        boolean status = NfcService.this.setPowerSavingMode(payload[1] == 0x01 ? true:false);
                                         return status ? NCI_STATUS_OK : NCI_STATUS_FAILED;
                                     } else if (isQueryPowerSavingStatusCmd(gid, oid, payload)) {
                                         NfcVendorNciResponse response =
