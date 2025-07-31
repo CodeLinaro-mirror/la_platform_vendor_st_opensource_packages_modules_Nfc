@@ -896,6 +896,29 @@ public class CardEmulationManager
         }
 
         @Override
+        public void setRequireDeviceScreenOnForService(int userId, ComponentName service,
+                boolean enable) {
+        }
+
+        @Override
+        public boolean isDeviceScreenOnRequiredForService(int userId, ComponentName service) {
+           return false;
+        }
+
+        @Override
+        public void setRequireDeviceUnlockForService(int userId, ComponentName service,
+                boolean enable) {
+        }
+
+        @Override
+        public boolean isDeviceUnlockRequiredForService(int userId, ComponentName service) {
+            NfcPermissions.validateUserId(userId);
+            NfcPermissions.enforceUserPermissions(mContext);
+
+            return false;
+        }
+
+        @Override
         public boolean registerAidGroupForService(
                 int userId, ComponentName service, AidGroup aidGroup) throws RemoteException {
             NfcPermissions.validateUserId(userId);
@@ -1106,13 +1129,13 @@ public class CardEmulationManager
         @Override
         public List<String> getPollingLoopPatternFiltersForService(
                 int userId, ComponentName service) throws RemoteException {
-                    // Default Implmentation
+                     return List.<String>of();
         }
 
         @Override
         public List<String> getPollingLoopFiltersForService(
                 int userId, ComponentName service) throws RemoteException {
-                    // Default Implmentation
+                     return List.<String>of();
         }
 
         @Override

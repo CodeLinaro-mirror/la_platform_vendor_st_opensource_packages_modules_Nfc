@@ -2581,8 +2581,9 @@ public class NfcService implements DeviceHostListener, ForegroundUtils.Callback 
         }
 
         //@Override
-        public void setPowerSavingMode(boolean enabled) {
-        }
+        public boolean setPowerSavingMode(boolean enabled) {
+                return true;
+	}
 
         @Override
         public int pausePolling(long timeoutInMs) {
