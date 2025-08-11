@@ -2478,10 +2478,10 @@ public class NfcService implements DeviceHostListener, ForegroundUtils.Callback 
         }
 
         @Override
-        public int emulateNfcATag(boolean setConfig, int bitFrameSdd, int platformConfig,
-                int selInfo, byte[] nfcid1, int rats, byte[] histBytes) {
-                return 0;
-        }
+        public int emulateNfcATag(boolean setConfig, byte bitFrameSdd, byte platformConfig,
+                byte selInfo, byte[] nfcid1, byte rats, byte[] histBytes) {
+            return NfcOemExtension.EMULATE_NFC_A_TAG_STATUS_OK;
+	}
 
         @Override
         public boolean setObserveMode(boolean enable, String packageName) {
