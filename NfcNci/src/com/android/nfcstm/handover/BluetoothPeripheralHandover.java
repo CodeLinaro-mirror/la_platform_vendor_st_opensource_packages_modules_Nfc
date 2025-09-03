@@ -232,7 +232,7 @@ public class BluetoothPeripheralHandover implements BluetoothProfile.ServiceList
         filter.addAction(BluetoothDevice.ACTION_UUID);
         filter.setPriority(999);
 
-        mContext.registerReceiver(mReceiver, filter);
+        mContext.registerReceiver(mReceiver, filter, Context.RECEIVER_EXPORTED);
 
         mHandler.sendMessageDelayed(mHandler.obtainMessage(MSG_TIMEOUT), TIMEOUT_MS);
 
