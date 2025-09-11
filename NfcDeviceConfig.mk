@@ -9,7 +9,7 @@
 ################################################
 # ST NFC - mandatory packages to fully support NFC chipsets
 PRODUCT_PACKAGES += \
-    libnfc_vendor_extn_st \
+    libnfc_vendor_extn_stm \
 
 # Configure ST nfc_vendor_extn for legacy devices upgrading (older HAL)
 #PRODUCT_SYSTEM_PROPERTIES += \
@@ -22,10 +22,10 @@ PRODUCT_COPY_FILES += \
 # copy libnfc-nci.conf to product/etc/ to take priority over default config
 ifneq ($(strip $(TARGET_BUILD_VARIANT)),user)
    PRODUCT_COPY_FILES += \
-      vendor/st/opensource/commonsys/packages/modules/Nfc/libnfc-nci-conf/libnfc-nci.conf:$(TARGET_COPY_OUT_PRODUCT)/etc/libnfc-nci-STM.conf:st
+      vendor/st/opensource/commonsys/packages/modules/Nfc/libnfc-nci-conf/libnfc-nci.conf:$(TARGET_COPY_OUT_PRODUCT)/etc/libnfc-nci-stm.conf:st
 else
    PRODUCT_COPY_FILES += \
-      vendor/st/opensource/commonsys/packages/modules/Nfc/libnfc-nci-conf/libnfc-nci.conf.user:$(TARGET_COPY_OUT_PRODUCT)/etc/libnfc-nci-STM.conf:st
+      vendor/st/opensource/commonsys/packages/modules/Nfc/libnfc-nci-conf/libnfc-nci.conf.user:$(TARGET_COPY_OUT_PRODUCT)/etc/libnfc-nci-stm.conf:st
 endif
 
 ################################################

@@ -9,7 +9,7 @@ package {
 }
 
 cc_library {
-    name: "libnfc_vendor_extn_st",
+    name: "libnfc_vendor_extn_stm",
     srcs: [
         "src/*.cc",
     ],
