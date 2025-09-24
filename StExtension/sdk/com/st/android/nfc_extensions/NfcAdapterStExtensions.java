@@ -17,16 +17,11 @@
  */
 package com.st.android.nfc_extensions;
 
-import android.content.ComponentName;
 import android.content.Context;
-import android.content.Intent;
-import android.content.ServiceConnection;
-import android.os.IBinder;
 import android.os.RemoteException;
 import android.util.Log;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -38,6 +33,26 @@ public final class NfcAdapterStExtensions {
     /* Connection to StNfcExtensionService */
     private INfcAdapterStExtensions mNfcAdapterStExtInterface = null;
     private Context mContext = null;
+
+    private StNfcOemExtension mStNfcOemExtension;
+
+    private INfcAdapterStExtensions.Stub mINfcAdapterStExtensionsBinder;
+    private NfcAdapterStExtensionsImpl mNfcAdapterStExtensionsImpl;
+
+    private class srvStNfcOemExtensionVendorNtfCallback
+            implements StNfcOemExtension.StNfcOemExtensionVendorNtfCallback {
+        public void onVendorNciNotification(int gid, int oid, byte[] payload) {
+            Log.d(
+                    TAG,
+                    "srvStNfcOemExtensionVendorNtfCallback:  g="
+                            + Integer.toHexString(gid)
+                            + ", o="
+                            + Integer.toHexString(oid)
+                            + ", payload="
+                            + StNfcOemExtension.bytesToString(payload));
+            // Do nothing at the moment
+        }
+    }
 
     public interface NfcAdapterStExtensionsServiceConnection {
         public void onServiceConnected();
@@ -62,52 +77,115 @@ public final class NfcAdapterStExtensions {
     }
 
     public void connectToService() {
-        ServiceConnection connection =
-                new ServiceConnection() {
-                    @Override
-                    public void onServiceConnected(ComponentName name, IBinder service) {
-                        Log.i(TAG, "onServiceConnected() - component: " + name.flattenToString());
-                        mNfcAdapterStExtInterface =
-                                INfcAdapterStExtensions.Stub.asInterface(service);
-                        mConnectionCb.onServiceConnected();
-                    }
+        Log.d(TAG, "connectToService");
+        mStNfcOemExtension = new StNfcOemExtension();
+        mNfcAdapterStExtensionsImpl = new NfcAdapterStExtensionsImpl(mStNfcOemExtension);
+        mNfcAdapterStExtInterface = mNfcAdapterStExtensionsImpl;
+        mStNfcOemExtension.register(mContext, new srvStNfcOemExtensionVendorNtfCallback());
 
-                    @Override
-                    public void onServiceDisconnected(ComponentName name) {
-                        Log.i(
-                                TAG,
-                                "onServiceDisconnected() - component: " + name.flattenToString());
-                        mNfcAdapterStExtInterface = null;
-                        mConnectionCb.onServiceDisconnected();
-                    }
-                };
+        new Thread(
+                        new Runnable() {
+                            @Override
+                            public void run() {
+                                try {
+                                    if (!SdkVersion.checkSdkCompatibility(
+                                            getServiceSdkVersion(), new SdkVersion())) {
+                                        Log.w(
+                                                TAG,
+                                                "connectToService() - SdkCompatibility check"
+                                                        + " failed, you may experience API issues");
+                                    }
+                                } catch (Exception e) {
+                                    Log.w(
+                                            TAG,
+                                            "connectToService() - SdkCompatibility check failed,"
+                                                    + " you may experience API issues ",
+                                            e);
+                                }
+                                mConnectionCb.onServiceConnected();
+                            }
+                        })
+                .start();
 
-        // The value returned by bindSearch() only indicates whether binding was
-        // successfully
-        // initiated, based on preliminary checks like whether the service exists and
-        // whether the
-        // caller has the necessary permissions to bind. Binding is not complete until
-        // ServiceConnection#onServiceConnected() is called.
-        //
-        // Binding is asynchronous. However, the process that calls onServiceConnected()
-        // gets queued
-        // and is likely to (eventually) be run by the same thread that called
-        // bindService().
-        // Because of that, it is not possible to block the thread that calls
-        // bindService() until
-        // onServiceConnected() is called.
-        boolean bindingRequestedSuccessfully =
-                mContext.bindService(
-                        new Intent("com.st.android.nfc_extensions.StNfcExtensionService.BIND")
-                                .setPackage("com.st.android.nfc_extensions"),
-                        connection,
-                        Context.BIND_AUTO_CREATE);
+        // ServiceConnection connection =
+        //         new ServiceConnection() {
+        //             @Override
+        //             public void onServiceConnected(ComponentName name, IBinder service) {
+        //                 Log.i(TAG, "onServiceConnected() - component: " +
+        // name.flattenToString());
+        //                 mNfcAdapterStExtInterface =
+        //                         INfcAdapterStExtensions.Stub.asInterface(service);
+        //                 try {
+        //                     if (!SdkVersion.checkSdkCompatibility(
+        //                             getServiceSdkVersion(), new SdkVersion())) {
+        //                         Log.w(
+        //                                 TAG,
+        //                                 "onServiceConnected() - SdkCompatibility check failed,
+        // you"
+        //                                         + " may experience API issues");
+        //                     }
+        //                 } catch (Exception e) {
+        //                     Log.w(
+        //                             TAG,
+        //                             "onServiceConnected() - SdkCompatibility check failed, you
+        // may"
+        //                                     + " experience API issues ",
+        //                             e);
+        //                 }
+        //                 mConnectionCb.onServiceConnected();
+        //             }
 
-        Log.i(
-                TAG,
-                "connectToService() - NfcAdapterStExtensions(sdk version"
-                        + " 25Q2-BP2A-20250405-Gen-25W14p0) binding requested:"
-                        + bindingRequestedSuccessfully);
+        //             @Override
+        //             public void onServiceDisconnected(ComponentName name) {
+        //                 Log.i(
+        //                         TAG,
+        //                         "onServiceDisconnected() - component: " +
+        // name.flattenToString());
+        //                 mNfcAdapterStExtInterface = null;
+        //                 mConnectionCb.onServiceDisconnected();
+        //             }
+        //         };
+
+        // // The value returned by bindSearch() only indicates whether binding was
+        // // successfully
+        // // initiated, based on preliminary checks like whether the service exists and
+        // // whether the
+        // // caller has the necessary permissions to bind. Binding is not complete until
+        // // ServiceConnection#onServiceConnected() is called.
+        // //
+        // // Binding is asynchronous. However, the process that calls onServiceConnected()
+        // // gets queued
+        // // and is likely to (eventually) be run by the same thread that called
+        // // bindService().
+        // // Because of that, it is not possible to block the thread that calls
+        // // bindService() until
+        // // onServiceConnected() is called.
+        // boolean bindingRequestedSuccessfully =
+        //         mContext.bindService(
+        //                 new Intent("com.st.android.nfc_extensions.StNfcExtensionService.BIND")
+        //                         .setPackage("com.st.android.nfc_extensions"),
+        //                 connection,
+        //                 Context.BIND_AUTO_CREATE);
+
+        // Log.i(
+        //         TAG,
+        //         "connectToService() - NfcAdapterStExtensions(sdk version
+        // 25Q2-BP2A-20250727-Mainline-25W31p0) binding requested:"
+        //                 + bindingRequestedSuccessfully);
+    }
+
+    public void disconnectFromService() {
+        if (mStNfcOemExtension != null) {
+            try {
+                mStNfcOemExtension.unregister();
+
+                Log.i(TAG, "disconnectFromService() - unregistered");
+            } catch (IllegalArgumentException e) {
+                Log.w(TAG, "disconnectFromService() - unregister failed", e);
+            }
+            mStNfcOemExtension = null;
+            mConnectionCb.onServiceDisconnected();
+        }
     }
 
     /**
@@ -123,7 +201,12 @@ public final class NfcAdapterStExtensions {
         byte[] result = null;
         result = mNfcAdapterStExtInterface.getFirmwareVersion();
 
+        if (result.length < 4) {
+            Log.e(TAG, "getFirmwareVersion: Invalid result length: " + result.length);
+            throw new RemoteException("Invalid firmware version response");
+        }
         FwVersion fwVersion = new FwVersion(result);
+
         return fwVersion;
     }
 
@@ -193,7 +276,7 @@ public final class NfcAdapterStExtensions {
         }
         Log.i(TAG, "getPipesInfo() - for host " + hostId);
         int nbPipes = 0;
-        byte[] list = new byte[10];
+        byte[] list = new byte[20];
         byte[] info = new byte[5];
 
         nbPipes = mNfcAdapterStExtInterface.getPipesList(hostId, list);
@@ -225,89 +308,12 @@ public final class NfcAdapterStExtensions {
         return null;
     }
 
-    public static final String HCI_HOST_UICC1 = "SIM1";
-    public static final String HCI_HOST_UICC2 = "SIM2";
-    public static final String HCI_HOST_ESE = "ESE";
-    public static final String HCI_HOST_EUICCSE = "eUICC-SE";
-    public static final String HCI_HOST_DHSE = "DHSE";
-    public static final String HCI_HOST_ACTIVE = "ACTIVE";
-    public static final String HCI_HOST_INACTIVE = "INACTIVE";
-    public static final String HCI_HOST_UNRESPONSIVE = "UNRESPONSIVE";
-
-    public static final int NFA_EE_MAX_EE_SUPPORTED = 5;
-
+    @Deprecated
     public Map<String, String> getAvailableHciHostList() throws RemoteException {
-        if (mNfcAdapterStExtInterface == null) {
-            throw new RemoteException("Disconnected from service");
-        }
-        Map<String, String> result = new HashMap<String, String>();
-        byte[] nfceeId = new byte[NFA_EE_MAX_EE_SUPPORTED];
-        byte[] conInfo = new byte[NFA_EE_MAX_EE_SUPPORTED];
-        int nbHost = 0;
-        int i;
 
-        Log.i(TAG, "getAvailableHciHostList()");
-
-        nbHost = mNfcAdapterStExtInterface.getAvailableHciHostList(nfceeId, conInfo);
-
-        for (i = 0; i < nbHost; i++) {
-            Log.i(
-                    TAG,
-                    "getHostList() - nfceeId["
-                            + i
-                            + "] = "
-                            + nfceeId[i]
-                            + ", conInfo["
-                            + i
-                            + "] = "
-                            + conInfo[i]);
-        }
-
-        String nfcee;
-        String status;
-
-        for (i = 0; i < nbHost; i++) {
-            nfcee = "";
-            status = "";
-
-            switch (nfceeId[i]) {
-                case (byte) 0x81:
-                    nfcee = HCI_HOST_UICC1;
-                    break;
-
-                case (byte) 0x82:
-                    nfcee = HCI_HOST_ESE;
-                    break;
-
-                case (byte) 0x83:
-                case (byte) 0x85:
-                    nfcee = HCI_HOST_UICC2;
-                    break;
-
-                case (byte) 0x84:
-                    nfcee = HCI_HOST_DHSE;
-                    break;
-                case (byte) 0x86:
-                    nfcee = HCI_HOST_EUICCSE;
-                    break;
-            }
-
-            switch (conInfo[i]) {
-                case 0x00: // Active
-                    status = HCI_HOST_ACTIVE;
-                    break;
-                case 0x01: // Inactive
-                    status = HCI_HOST_INACTIVE;
-                    break;
-                case 0x02: // Unresponsive
-                    status = HCI_HOST_UNRESPONSIVE;
-                    break;
-            }
-
-            result.put(nfcee, status);
-        }
-
-        return result;
+        // DEPRECATED
+        Log.e(TAG, "getAvailableHciHostList() is not supported anymore");
+        return null;
     }
 
     /**
@@ -641,5 +647,31 @@ public final class NfcAdapterStExtensions {
         Log.e(TAG, "not supported anymore, use AOSP framework methods to interact with NDEF-NFCEE");
 
         return null;
+    }
+
+    public byte[] getNfceeIdList() throws RemoteException {
+        if (mNfcAdapterStExtInterface == null) {
+            throw new RemoteException("Disconnected from service");
+        }
+        return mNfcAdapterStExtInterface.getNfceeIdList();
+    }
+
+    public SdkVersion getServiceSdkVersion() throws RemoteException {
+        if (mNfcAdapterStExtInterface == null) {
+            throw new RemoteException("Disconnected from service");
+        }
+        Log.i(TAG, "getServiceSdkVersion()");
+        return mNfcAdapterStExtInterface.getServiceSdkVersion();
+    }
+
+    public static final int STOP_DISCOVERY = 1;
+    public static final int START_DISCOVERY = 2;
+
+    public byte[] sendVendorNciMessage(byte[] cmd, int discFlags) throws RemoteException {
+        if (mNfcAdapterStExtInterface == null) {
+            throw new RemoteException("Disconnected from service");
+        }
+        Log.i(TAG, "getServiceSdkVersion()");
+        return mNfcAdapterStExtInterface.sendVendorNciMessage(cmd, discFlags);
     }
 }
