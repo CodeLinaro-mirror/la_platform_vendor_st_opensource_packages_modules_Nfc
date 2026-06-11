@@ -217,6 +217,22 @@ extern "C" void vendor_nfc_on_config_update(
         "can overwrite it",
         __func__);
   }
+
+  auto eseRouteIt = config->find(NAME_OFFHOST_ROUTE_ESE);
+  if (eseRouteIt != config->end()
+      && eseRouteIt->second.getType() == ConfigValue::BYTES) {
+    std::vector<uint8_t> eseRoutes = eseRouteIt->second.getBytes();
+    if (eseRoutes.size() == 2) {
+      LOG(VERBOSE) << StringPrintf(
+          "%s: Found 2 OFFHOST_ROUTE_ESE entries (%02X:%02X), removing first",
+          __func__, eseRoutes[0], eseRoutes[1]);
+      eseRoutes.erase(eseRoutes.begin());
+      eseRouteIt->second = ConfigValue(eseRoutes);
+    }
+  }
+
+  // config->emplace(NAME_OFFHOST_ROUTE_ESE,
+  //                 ConfigValue(aidlConfigValue.offHostRouteEse));
 }
 
 /*******************************************************************************
