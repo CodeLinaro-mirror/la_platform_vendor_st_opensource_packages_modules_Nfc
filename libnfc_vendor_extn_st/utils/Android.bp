@@ -9,13 +9,12 @@ package {
 }
 
 cc_defaults {
-    name: "nfc_utils_defaults-st",
+    name: "nfc_utils_defaults-st_stm",
     // include_dirs: [
     //     "vendor/st/nfc/packages/modules/Nfc/libnfc-nci",
     // ],
     cflags: [
-        "-Wall",
-        "-Werror",
+        "-DST21NFC",
     ],
     target: {
         host_linux: {
@@ -34,8 +33,8 @@ cc_defaults {
 }
 
 cc_library_static {
-    name: "libstnfcutils",
-    defaults: ["nfc_utils_defaults-st"],
+    name: "libstnfcutils_stm",
+    defaults: ["nfc_utils_defaults-st_stm"],
     export_include_dirs: ["include"],
     host_supported: true,
     srcs: [

@@ -82,6 +82,8 @@
 #define FWLOG_T_Sleep_A 0x0E
 #define FWLOG_T_fieldOn 0x10
 #define FWLOG_T_fieldOff 0x11
+#define FWLOG_T_fieldOwnOn 0x12
+#define FWLOG_T_fieldOwnOff 0x13
 #define FWLOG_T_fieldSenseStopped 0x17
 #define FWLOG_T_fieldLevel 0x18
 #define FWLOG_T_CERxError 0x19
@@ -97,8 +99,17 @@
 #define FWLOG_T_RxErr 0x38
 #define FWLOG_T_RxSwpClt 0x39
 #define FWLOG_T_SwpDeact 0x3B
+#define FWLOG_T_SwpPwrEvent 0x3C
 #define FWLOG_T_Idle 0x45
 #define FWLOG_T_LogOverwrite 0xFF
+
+#define FWLOG_SWP_HOST_ST54L_UICC1_ALT 0x10
+#define FWLOG_SWP_HOST_ST54L_UICC2_ALT 0x11
+#define FWLOG_SWP_HOST_ST54L_ESE_ALT 0x13
+
+#define FWLOG_SWP_HOST_ST54L_UICC1 0x00
+#define FWLOG_SWP_HOST_ST54L_UICC2 0x02
+#define FWLOG_SWP_HOST_ST54L_ESE 0x01
 
 /* ST Prop Test OID */
 #define ST_NCI_MSG_PROP_TEST 0x03
@@ -157,6 +168,9 @@
 #define NCI_MSG_RF_FRAME_INFO_NTF 0x18
 #endif
 
+/* This comes from the HAL config file */
+#define ST_NCI_PROTOCOL_MIFARE 0x90
+
 /**************************
     ST NCI management
  **************************/
@@ -171,7 +185,7 @@ bool stpropnci_process_prop_st(bool inform_only, bool dir_from_upper,
 /*****************************************************************************/
 #define ST_PROP_NCI_OID 0x01
 
-#define ST_PROP_NCI_SET_LIB_PASSTHOUGH 0x00
+#define ST_PROP_NCI_SET_LIB_PASSTHROUGH 0x00
 /* command: 1 byte : 00 (disabled) / 01 (enabled) */
 /* response: no payload */
 /* NTF: no ntf */
@@ -191,12 +205,12 @@ bool stpropnci_process_prop_st(bool inform_only, bool dir_from_upper,
 /* response: nb nfcee, nfcee list */
 /* no NTF */
 
-#define ST_PROP_NCI_SETUP_ADPU_GATE 0x04
+#define ST_PROP_NCI_SETUP_APDU_GATE 0x04
 /* command: no payload */
 /* response: Waiting time (2 bytes MSB) */
 /* no NTF */
 
-#define ST_PROP_NCI_TRANSCEIVE_ADPU_GATE 0x05
+#define ST_PROP_NCI_TRANSCEIVE_APDU_GATE 0x05
 /* command: command bytes */
 /* response: no payload */
 /* ntf: payload empty if WTX or APDU + SW*/
@@ -245,5 +259,35 @@ bool stpropnci_process_prop_st(bool inform_only, bool dir_from_upper,
 /* no cmd */
 /* no rsp */
 /* NTF: payload of RF_INTF_ACTIVATED_NTF */
+
+#define ST_PROP_GET_RF_CUSTOM_POLL_FRAME 0x15
+/* command: empty*/
+/* rsp: status + Rf frames */
+/* no NTF */
+
+#define ST_PROP_TEST_INJECT_NCI 0x16
+/* command: payload */
+/* rsp: OK */
+/* no NTF */
+
+#define ST_PROP_DISCARD_FW_LOGS 0x17
+/* command: on/off */
+/* response: OK */
+/* no NTF */
+
+#define ST_PROP_NCI_GET_LISTEN_ROUTING_TABLE 0x23
+/* no cmd */
+/* no rsp */
+/* NTF: content of RF_GET_LISTEN_MODE_ROUTING_NTF (if more == 0)*/
+
+#define ST_PROP_NCI_GET_ROUTING_TABLE_FREE_SIZE 0x24
+/* command: empty */
+/* rsp: OK + size*/
+/* no NTF */
+
+#define ST_PROP_NCI_GET_LISTEN_ROUTING_TABLE_MORE 0x25
+/* no cmd */
+/* no rsp */
+/* NTF: content of RF_GET_LISTEN_MODE_ROUTING_NTF (if more == 1)*/
 
 #endif  // STPROPNCI_PROP_ST_H

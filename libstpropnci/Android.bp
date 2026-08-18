@@ -9,16 +9,16 @@ package {
 }
 
 cc_library_headers {
-    name: "libstnfc-nci-headers-system",
+    name: "libstnfc-nci-headers.stm-system",
     vendor_available: true,
     export_include_dirs: [
-        "libstnfc-nci-headers/src/nfa/include",
-        "libstnfc-nci-headers/src/nfc/include",
-        "libstnfc-nci-headers/src/include",
-        "libstnfc-nci-headers/src/gki/ulinux",
-        "libstnfc-nci-headers/src/gki/common",
-        "libstnfc-nci-headers/src/nfc_vendor_extn/include",
-        "libstnfc-nci-headers/utils/include",
+        "libstnfc-nci-headers.aosp/src/nfa/include",
+        "libstnfc-nci-headers.aosp/src/nfc/include",
+        "libstnfc-nci-headers.aosp/src/include",
+        "libstnfc-nci-headers.aosp/src/gki/ulinux",
+        "libstnfc-nci-headers.aosp/src/gki/common",
+        "libstnfc-nci-headers.aosp/src/nfc_vendor_extn/include",
+        "libstnfc-nci-headers.aosp/utils/include",
     ],
     visibility: [
         "//vendor/st:__subpackages__",
@@ -26,17 +26,17 @@ cc_library_headers {
 }
 
 cc_library_static {
-    name: "libstpropnci",
+    name: "libstpropnci_stm",
     vendor_available: true,
     local_include_dirs: [
         "include",
         "src",
     ],
     header_libs: [
-        "libstnfc-nci-headers-system",
+        "libstnfc-nci-headers.stm-system",
     ],
     export_header_lib_headers: [
-        "libstnfc-nci-headers-system",
+        "libstnfc-nci-headers.stm-system",
     ],
 
     export_include_dirs: [
@@ -46,9 +46,8 @@ cc_library_static {
         "src/*.cc",
     ],
     cflags: [
-        "-Wall",
-        "-Werror",
         "-Wimplicit-fallthrough",
+        "-DST21NFC",
     ],
     stl: "libc++_static",
     visibility: [
@@ -65,6 +64,7 @@ cc_library_static {
         "libcutils",
         "liblog",
         "libbase",
+        "libxml2",
     ],
     target: {
         vendor: {
