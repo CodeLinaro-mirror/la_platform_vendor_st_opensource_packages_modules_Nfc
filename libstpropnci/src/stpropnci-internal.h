@@ -22,6 +22,7 @@
 #include <pthread.h>
 #include <nci_defs.h>
 #include <nfc_types.h>
+#include <string>
 #include <stpropnci.h>
 
 #include <stpropnci_prop_st.h>
@@ -91,7 +92,7 @@ typedef struct modcblist {
 } modcblist_t;
 
 // Structure to queue messages
-#define MAX_NCI_MESSAGE_LEN (NCI_MSG_HDR_SIZE + NCI_MAX_VSC_SIZE)
+#define MAX_NCI_MESSAGE_LEN (NCI_MAX_VSC_SIZE)
 #define MAX_HCI_RECEIVE_LEN 1024
 typedef struct msg {
   struct timespec ts;
@@ -122,9 +123,9 @@ typedef struct watchdog {
 
 typedef struct {
   uint8_t nfcee_id; /* NFCEE ID                         */
-  uint8_t la;       /* Listen A protocols    */
-  uint8_t lb;       /*Listen B protocols                     */
-  uint8_t lf;       /*Listen B protocols                     */
+  uint8_t la;       /* Listen A protocols               */
+  uint8_t lb;       /* Listen B protocols               */
+  uint8_t lf;       /* Listen F protocols               */
 } ee_info_t;
 
 #define CUST_POLL_NO_RSP 0x00
@@ -141,6 +142,20 @@ typedef struct {
 #define PROP_V_POLL 0x83
 #define PROP_B_NOEOFSOF_POLL 0x84
 #define PROP_B_NOSOF_POLL 0x85
+
+#define RF_CE_RATS_RX 0x01
+#define RF_CE_ATS_TX 0x02
+#define RF_CE_RATS_B0 0xE0
+#define RF_CE_WUPA 0x52
+#define RF_CE_REQA 0x26
+#define RF_CE_MAX_WUPA_RX 5
+
+#define FIELD_EVENT_OWN_ON 0x01
+#define FIELD_EVENT_REMOTE_ON 0x02
+
+#define FORMAT_IS_ST21NFCD(f) (((f) & 0xF0) == 0x10)
+#define FORMAT_IS_ST54J(f) (((f) & 0xF0) == 0x20)
+#define FORMAT_IS_ST54L(f) (((f) & 0xF0) == 0x30)
 
 /* State machine */
 extern struct stpropnci_state {
@@ -159,6 +174,7 @@ extern struct stpropnci_state {
   // Data from the last CORE_RESET_NTF (len=0 if not received)
   uint8_t manu_specific_info_len;
   uint8_t manu_specific_info[40];
+  uint8_t gen_for_dbg_fw;
   enum {
     CLF_MODE_UNKNOWN = 0,
     CLF_MODE_LOADER,
@@ -174,18 +190,30 @@ extern struct stpropnci_state {
   // Flag indicating observe mode is temporarily suspended.
   bool observe_mode_suspended;
 
+  // Store matching exit frame
+  uint8_t observe_matching_exit_frame[24];
+  int observe_matching_exit_frame_len;
+  uint8_t observe_matching_exit_frame_type;
+
   // flag for sending polling frame notif data
   bool pollingframe_inCE;
 
   // PROP_PWR_MON_RW stability related
   bool pwr_mon_isActiveRW;
   int pwr_mon_errorCount;
+  bool use_field_on_too_long_after_screen_off_timer;
+  bool use_field_on_too_long_timer;
 
   // Storage for nfcee Ids of active NFCEE
   uint8_t active_nfcee_ids[5];
   uint8_t nb_active_nfcees;
   bool wait_nfcee_ntf;
   uint8_t waiting_nfcee_id;
+
+  // Keep last NCI_MSG_RF_EE_DISCOVERY_REQ as a method to trigger a LMRT
+  // resending.
+  uint8_t last_ee_discovery_req[MAX_NCI_MESSAGE_LEN];
+  uint8_t last_ee_discovery_req_length;
 
   // APDU gate data
   bool apdu_gate_ready;
@@ -226,12 +254,72 @@ extern struct stpropnci_state {
   // Handle SWP repeat frames
   bool is_ese_stuck;
   int last_tx_cnt;
+  int last_rx_cnt;
   int last_rx_param_len;
   bool last_rx_is_frag[4];
   int last_tx_len;
   uint8_t last_rx_param[30];
   uint8_t last_tx[5];
 
+  // Store listen tech A route
+  uint8_t listen_tech_a_route;
+  uint8_t rf_disc_cmd[MAX_NCI_MESSAGE_LEN];
+  uint8_t rf_disc_cmd_length;
+  uint8_t la_sel_info;
+  uint8_t la_sel_info_from_stack;
+  bool la_sel_info_set_by_stack;
+  bool is_rfst_not_idle;
+
+  // Store timestamp for last RF_DEACTIVATE_CMD
+  struct timespec ts_last_rf_deactivate;
+  struct timespec ts_last_rf_discovery;
+
+  // Clear the exit frame table at startup just before NFCEE_DISCOVER_CMD
+  bool exit_frame_cleared;
+
+  // Timestamp for last RF_DEACTIVATE_NTF
+  struct timespec ts_last_rf_deact_ntf;
+
+  // WA needed if TER 30479 not implemented
+  bool need_wa_for_ter30479;
+  bool wa_ter30479;
+
+  // NFC service will restart following CORE_RESET_NTF
+  bool nfc_recovery;
+  uint8_t nfc_recovery_hint;
+
+  // LPTD value management
+  uint8_t lptd_value;
+  bool lptd_removed;
+
+  // CE RF exchange monitoring
+  int rf_ce_rats_seq;
+  int rf_ce_wupa_rx_cnt;
+
+  // Field events monitoring
+  int field_events;
+
+  // Handling insertion of blocked ISO-DEP to DH route in LMRT
+  bool need_iso_dh;
+  bool need_iso_dh_next;        // block TLV to add in next LMRT fragment
+  bool need_block_mifare_next;  // block TLV to add in next LMRT fragment
+  uint8_t block_mifare_route;   // route for Mifare blocking
+  uint8_t data_next_table[15];  // TLV data being pushed
+  uint8_t data_next_table_len;
+
+  // last NFCEE_MODE_SET_CMD
+  struct timespec ts_last_nfcee_mode_set;
+
+  // Allow AID fallback
+  bool is_allow_aid_fallback;
+
+  // Store size available in routing table
+  bool rt_is_updating;
+  uint16_t rt_max_size;
+  uint16_t rt_free_size;
+
+  // Do not forward FW logs to stack
+  bool discard_fw_logs;
   /*****************************
        Internal lib configs
   *****************************/
@@ -270,6 +358,7 @@ extern struct stpropnci_state {
 
 // Get the HW version from the structure
 #define HW_VERSION (stpropnci_state.manu_specific_info[0])
+#define HW_VERSION_ST25RN300 0x08
 #define HW_VERSION_ST21NFCL 0x07
 #define HW_VERSION_ST54L 0x06
 #define HW_VERSION_ST54J 0x05
@@ -288,8 +377,11 @@ extern struct stpropnci_state {
    (FW_VERSION_MINOR_BIS << 16) | FW_VERSION_REV)
 
 // Helper that we use often
-#define IS_HW_54L_FAMILY() \
-  ((HW_VERSION == HW_VERSION_ST21NFCL) || (HW_VERSION == HW_VERSION_ST54L))
+#define IS_HW_54L_FAMILY()                                                    \
+  ((HW_VERSION == HW_VERSION_ST21NFCL) || (HW_VERSION == HW_VERSION_ST54L) || \
+   (HW_VERSION == HW_VERSION_ST25RN300))
+
+#define IS_HW_54J_OR_MORE_RECENT_FAMILY() (HW_VERSION >= HW_VERSION_ST54J)
 
 // Generation 1 firmwares (old & no more updated): 1.x on ST21NFCD, 1.x or 2.x
 // on ST54J, 1.x on 54L/21L.
@@ -307,9 +399,16 @@ extern struct stpropnci_state {
 // Generation 3 firmwares: 2.x on ST21NFCL/ST54L
 #define IS_FW_GEN_3() (IS_HW_54L_FAMILY() && (FW_VERSION_MAJOR == 0x02))
 
+// Debug firmwares: d.x. Return high generation number by default.
+#define IS_FW_DEBUG() \
+  ((FW_VERSION_MAJOR == 0x0D) || ((FW_VERSION_MAJOR & 0xF0) == 0xE0))
+#define FW_DEBUG_GET_GEN() (stpropnci_state.gen_for_dbg_fw ?: 10)
+
 // Returns the generation of the FW or 0 if unknown.
-#define GET_FW_GEN() \
-  (IS_FW_GEN_3() ? 3 : (IS_FW_GEN_2() ? 2 : (IS_FW_GEN_1() ? 1 : (0))))
+#define GET_FW_GEN()                    \
+  (IS_FW_DEBUG()   ? FW_DEBUG_GET_GEN() \
+   : IS_FW_GEN_3() ? 3                  \
+                   : (IS_FW_GEN_2() ? 2 : (IS_FW_GEN_1() ? 1 : (0))))
 
 /* Process standard NCI frames (GID 0-2 and data) */
 bool stpropnci_process_std(bool inform_only, bool dir_from_upper,
@@ -365,5 +464,13 @@ bool stpropnci_process_prop_android(bool inform_only, bool dir_from_upper,
                                     const uint8_t* payload,
                                     const uint16_t payloadlen, uint8_t mt,
                                     uint8_t oid);
+
+/*************************
+     configuration file
+  *************************/
+
+void stpropnci_cfg_write_value(const std::string& child_name,
+                               const std::string& value);
+std::string stpropnci_cfg_read_value(const std::string& child_name);
 
 #endif  // STPROPNCI_INTERNAL_H

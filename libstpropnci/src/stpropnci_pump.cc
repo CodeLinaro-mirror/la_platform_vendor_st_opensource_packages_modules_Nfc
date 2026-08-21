@@ -69,7 +69,7 @@ static msg_t* message_pop_first(msg_t* queue, int* ctr) {
   return r;
 }
 
-// remove first message that meets criterya
+// remove first message that meets criteria
 static msg_t* message_pop_first_except(msg_t* queue, int* ctr,
                                        bool skip_cmd_to_nfcc,
                                        bool skip_data_to_nfcc) {
@@ -205,10 +205,11 @@ static void message_pool_put(msg_t* m) {
 *******************************************************************************/
 // Compare two timespecs, returns >0 if 'a' is later than 'b'
 static int tscmp(struct timespec a, struct timespec b) {
-  if (a.tv_sec == b.tv_sec)
-    return (int)(a.tv_nsec - b.tv_nsec);
-  else
-    return (int)(a.tv_sec - b.tv_sec);
+  if (a.tv_sec < b.tv_sec) return -1;
+  if (a.tv_sec > b.tv_sec) return 1;
+  if (a.tv_nsec < b.tv_nsec) return -1;
+  if (a.tv_nsec > b.tv_nsec) return 1;
+  return 0;  // timespecs are equal
 }
 
 // add ms to ts
@@ -222,7 +223,7 @@ static void tsadd(struct timespec* t, int ms) {
   }
 }
 
-// substract ms from ts
+// subtract ms from ts
 static void tssub(struct timespec* t, int ms) {
   t->tv_sec -= ms / 1000;
   ms = ms % 1000;
@@ -339,6 +340,7 @@ static void* message_pump_thr(__attribute__((unused)) void* st) {
     bool skip_cmd = false;
     bool skip_data = false;
     bool updated = false;
+    bool need_recovery = false;
     int ctr_start = stpropnci_state.pumpstate.toSend_ctr;
 
     // check which messages are pending
@@ -352,20 +354,47 @@ static void* message_pump_thr(__attribute__((unused)) void* st) {
         // a data is pending, don t send a new one
         skip_data = true;
       }
+      if (stpropnci_state.wa_ter30479) {
+        // don't send anything to CLF
+        skip_cmd = true;
+        skip_data = true;
+      }
     }
 
     // send any outgoing message
     while ((m = message_pop_first_except(&stpropnci_state.pumpstate.toSend,
                                          &stpropnci_state.pumpstate.toSend_ctr,
                                          skip_cmd, skip_data)) != nullptr) {
+      bool discard = false;
+      uint8_t mt = (m->payload[0] & NCI_MT_MASK) >> NCI_MT_SHIFT;
       updated = true;
+
+      if (m->dir_to_nfcc && stpropnci_state.need_wa_for_ter30479 &&
+          (m->payloadlen == 3 || m->payloadlen == 4)) {
+        if ((mt == NCI_MT_CMD) || (m->payload[0] == 0x01)) {
+          // We enable the WA for commands and for payload on HCI connection
+          // that are always ack'd by a response or a credit.
+          stpropnci_state.wa_ter30479 = true;
+          skip_cmd = true;
+          skip_data = true;
+        }
+      }
 
       // Unlock while sending responses but not commands.
       if (!m->dir_to_nfcc) {
+        if (stpropnci_state.nfc_recovery &&
+            ((m->payload[0] != 0x60) || (m->payload[1] != 0x00) ||
+             (m->payload[7] != 0x00))) {
+          LOG_D("Dropping message 0x%x 0x%x 0x%x", m->payload[0], m->payload[1],
+                m->payload[2]);
+          discard = true;
+        }
         (void)pthread_mutex_unlock(&stpropnci_state.pumpstate.pump_mtx);
       }
       // send this message
-      stpropnci_state.outCb(m->dir_to_nfcc, m->payload, m->payloadlen);
+      if (!discard) {
+        stpropnci_state.outCb(m->dir_to_nfcc, m->payload, m->payloadlen);
+      }
       // relock
       if (!m->dir_to_nfcc) {
         (void)pthread_mutex_lock(&stpropnci_state.pumpstate.pump_mtx);
@@ -379,7 +408,11 @@ static void* message_pump_thr(__attribute__((unused)) void* st) {
         // store in toAck queue
         message_push_last(&stpropnci_state.pumpstate.toAck,
                           &stpropnci_state.pumpstate.toAck_ctr, m);
-
+        if (mt == NCI_MT_CMD) {
+          skip_cmd = true;
+        } else if (mt == NCI_MT_DATA) {
+          skip_data = true;
+        }
       } else {
         // We don't keep the messages sent to upper layers
         message_pool_put(m);
@@ -395,6 +428,25 @@ static void* message_pump_thr(__attribute__((unused)) void* st) {
         updated = true;
         m = message_pop_first(&stpropnci_state.pumpstate.toAck,
                               &stpropnci_state.pumpstate.toAck_ctr);
+
+        // if this is RF data message
+        if (m->payload[0] == 0x00) {
+          // if there was a rf_deactivate_ntf when the data was sent
+          // note: t value is around the time the message was posted here.
+          if (stpropnci_state.ts_last_rf_deact_ntf.tv_sec != 0) {
+            tssub(&t,
+                  10);  // add some margin for processing and transmission time
+            if (tscmp(stpropnci_state.ts_last_rf_deact_ntf, t) > 0) {
+              // last deactivation happened since this data was sent
+              LOG_D(
+                  "RF data message was not acked, but a deactivate ntf was "
+                  "received around the same time, so ignore it.");
+              message_pool_put(m);
+              continue;
+            }
+          }
+        }
+
         if (!m->retried) {
           // enqueue it for sending next
           LOG_D("Message was not acked (once): %02hhx%02hhx%02hhx, resend",
@@ -405,18 +457,17 @@ static void* message_pump_thr(__attribute__((unused)) void* st) {
           // loop now so it is handled quickly
           continue;
         } else {
-          LOG_D(
+          LOG_E(
               "Message was not acked (twice): %02hhx%02hhx%02hhx, emulate "
-              "CORE_RESET_NTF",
+              "CORE_RESET_NTF (if DATA)",
               m->payload[0], m->payload[1], m->payload[2]);
 
           if (((m->payload[0] & NCI_MT_MASK) >> NCI_MT_SHIFT) == NCI_MT_DATA) {
-            // In case of DATA message, send a fake CORE_RESET_NTF.
-            // Not needed in case of CMD, the core stack will take care of it.
-            // Not using stpropnci_send_core_reset_ntf_recovery() here to avoid
-            // complex lock management.
-
-            // Unlock while sending.
+            need_recovery = true;
+          } else if ((m->payload[0] == (NCI_MT_CMD << NCI_MT_SHIFT)) &&
+                     (m->payload[1] == NCI_MSG_CORE_RESET)) {
+            // We failed to send the CORE_RESET_CMD to CLF, just send NTF to
+            // upper Unlock while sending.
             (void)pthread_mutex_unlock(&stpropnci_state.pumpstate.pump_mtx);
             // send a critical core reset error to upper
             stpropnci_state.outCb(false, abnormal_core_reset_ntf,
@@ -440,13 +491,7 @@ static void* message_pump_thr(__attribute__((unused)) void* st) {
               w->event);
         wd_pool_put(w);
 
-        // Unlock while sending.
-        (void)pthread_mutex_unlock(&stpropnci_state.pumpstate.pump_mtx);
-        // send a critical core reset error to upper
-        stpropnci_state.outCb(false, abnormal_core_reset_ntf,
-                              abnormal_core_reset_ntf_len);
-        // relock
-        (void)pthread_mutex_lock(&stpropnci_state.pumpstate.pump_mtx);
+        need_recovery = true;
       }
     }
 
@@ -454,6 +499,15 @@ static void* message_pump_thr(__attribute__((unused)) void* st) {
       // stop order came while we were sending.
       break;
     }
+
+    if (need_recovery) {
+      (void)pthread_mutex_unlock(&stpropnci_state.pumpstate.pump_mtx);
+      (void)stpropnci_send_core_reset_ntf_recovery(0);
+      (void)pthread_mutex_lock(&stpropnci_state.pumpstate.pump_mtx);
+      need_recovery = false;
+      updated = true;
+    }
+
     if (stpropnci_state.pumpstate.toSend.next != nullptr) {
       if ((!updated) && (ctr_start == stpropnci_state.pumpstate.toSend_ctr)) {
         // no change in lists, wait 1ms before loop
@@ -609,6 +663,12 @@ void stpropnci_pump_got(const uint8_t* payload, uint16_t payloadlen,
     m = message_pop_cmd(&stpropnci_state.pumpstate.toAck,
                         &stpropnci_state.pumpstate.toAck_ctr,
                         payload[0] & NCI_GID_MASK, payload[1] & NCI_OID_MASK);
+    if ((m != nullptr) && stpropnci_state.wa_ter30479) {
+      if (m->payloadlen == 3 || m->payloadlen == 4) {
+        LOG_D("WA_TER30479:unblock");
+        stpropnci_state.wa_ter30479 = false;
+      }
+    }
     (void)pthread_mutex_unlock(&stpropnci_state.pumpstate.pump_mtx);
     if (m != nullptr) {
       if (m->rspcb != nullptr) {
@@ -631,6 +691,12 @@ void stpropnci_pump_got(const uint8_t* payload, uint16_t payloadlen,
         (void)pthread_mutex_lock(&stpropnci_state.pumpstate.pump_mtx);
         m = message_pop_data(&stpropnci_state.pumpstate.toAck,
                              &stpropnci_state.pumpstate.toAck_ctr, payload[4]);
+        if ((m != nullptr) && stpropnci_state.wa_ter30479) {
+          if (m->payloadlen == 3 || m->payloadlen == 4) {
+            LOG_D("WA_TER30479:unblock");
+            stpropnci_state.wa_ter30479 = false;
+          }
+        }
         (void)pthread_mutex_unlock(&stpropnci_state.pumpstate.pump_mtx);
         if (m != nullptr) {
           message_pool_put(m);

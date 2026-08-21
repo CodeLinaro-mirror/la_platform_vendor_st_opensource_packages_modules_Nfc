@@ -49,7 +49,7 @@ bool stpropnci_init(int loglvl, outgoing_cb_t cb) {
 #define VARIANT "vendor"
 #endif
   LOG_I(
-      "(re)Initializing (version:25Q2-BP2A-20250727-Mainline-25W31p0, "
+      "(re)Initializing (version:26Q2-CP2A-20260518-Mainline-26W21p0, "
       "variant:" VARIANT "), log:%d",
       loglvl);
 
@@ -73,6 +73,25 @@ bool stpropnci_init(int loglvl, outgoing_cb_t cb) {
     return false;
   }
 
+  // read from configuration file
+  std::string felicaValue =
+      stpropnci_cfg_read_value(STPROPNCI_CFG_FELICA_ESE_SUPPORT);
+  if (felicaValue == STPROPNCI_CFG__true) {
+    stpropnci_state.is_ese_felica_enabled = true;
+  } else {
+    // false = default value
+    stpropnci_state.is_ese_felica_enabled = false;
+  }
+
+  std::string allowAidFallbackValue =
+      stpropnci_cfg_read_value(STPROPNCI_CFG_ALLOW_AID_FALLBACK);
+  if (allowAidFallbackValue == STPROPNCI_CFG__true) {
+    stpropnci_state.is_allow_aid_fallback = true;
+  } else {
+    // false = default value
+    stpropnci_state.is_allow_aid_fallback = false;
+  }
+
   (void)pthread_mutex_unlock(&reentry_lock);
   return true;
 }
@@ -93,6 +112,68 @@ void stpropnci_change_log_level(int loglvl) {
   (void)pthread_mutex_lock(&reentry_lock);
   stpropnci_loglvl = loglvl;
   (void)pthread_mutex_unlock(&reentry_lock);
+}
+
+/*******************************************************************************
+**
+** Function         stpropnci_change_config
+**
+** Description      Update a configuration at runtime
+**
+** Params:
+**
+** Returns          -
+**
+*******************************************************************************/
+void stpropnci_change_config(const char* config_key, const char* config_value) {
+  /* Behavior depends on the config_key being updated, this only accepts known
+   * configs */
+  if (!strncmp(STPROPNCI_CFG_FELICA_ESE_SUPPORT, config_key,
+               strlen(STPROPNCI_CFG_FELICA_ESE_SUPPORT))) {
+    if (!strncmp(STPROPNCI_CFG__true, config_value,
+                 strlen(STPROPNCI_CFG__true))) {
+      stpropnci_state.is_ese_felica_enabled = true;
+    } else {
+      // false = default value
+      stpropnci_state.is_ese_felica_enabled = false;
+    }
+    LOG_D("Updated stpropnci_state.is_ese_felica_enabled : %s",
+          stpropnci_state.is_ese_felica_enabled ? "true" : "false");
+    // store the updated value
+    stpropnci_cfg_write_value(STPROPNCI_CFG_FELICA_ESE_SUPPORT,
+                              stpropnci_state.is_ese_felica_enabled
+                                  ? STPROPNCI_CFG__true
+                                  : STPROPNCI_CFG__false);
+    return;
+  } else if (strncmp(STPROPNCI_CFG_FIELD_ON_TOO_LONG_TIMER, config_key,
+                     strlen(STPROPNCI_CFG_FIELD_ON_TOO_LONG_TIMER))) {
+    if (!strncmp(STPROPNCI_CFG__true, config_value,
+                 strlen(STPROPNCI_CFG__true))) {
+      stpropnci_state.use_field_on_too_long_timer = true;
+    } else {
+      // false = default value
+      stpropnci_state.use_field_on_too_long_timer = false;
+    }
+    LOG_D("Updated stpropnci_state.use_field_on_too_long_timer : %s",
+          stpropnci_state.use_field_on_too_long_timer ? "true" : "false");
+    return;
+  } else if (strncmp(STPROPNCI_CFG_FIELD_ON_AFTER_SCREEN_OFF_TIMER, config_key,
+                     strlen(STPROPNCI_CFG_FIELD_ON_AFTER_SCREEN_OFF_TIMER))) {
+    if (!strncmp(STPROPNCI_CFG__true, config_value,
+                 strlen(STPROPNCI_CFG__true))) {
+      stpropnci_state.use_field_on_too_long_after_screen_off_timer = true;
+    } else {
+      // false = default value
+      stpropnci_state.use_field_on_too_long_after_screen_off_timer = false;
+    }
+    LOG_D(
+        "Updated "
+        "stpropnci_state.use_field_on_too_long_after_screen_off_timer : %s",
+        stpropnci_state.use_field_on_too_long_after_screen_off_timer ? "true"
+                                                                     : "false");
+    return;
+  }
+  LOG_E("Unsupported config, ignored: %s", config_key);
 }
 
 /*******************************************************************************
@@ -163,6 +244,11 @@ bool stpropnci_process(bool dir_from_upper, const uint8_t* payload,
     (void)pthread_mutex_unlock(&reentry_lock);
     return ret;
   }
+  if (payloadlen < 3) {
+    LOG_E("Message payloadlen too short: %d", payloadlen);
+    (void)pthread_mutex_unlock(&reentry_lock);
+    return ret;
+  }
   if (!stpropnci_state.passthrough_mode) {
     if (payloadlen > 3) {
       LOG_D("Processing (hdr:%02hhx%02hhx%02hhx%02hhx)", payload[0], payload[1],
@@ -190,7 +276,7 @@ bool stpropnci_process(bool dir_from_upper, const uint8_t* payload,
       // processed.
       if ((mt != NCI_MT_CMD) || (gid != NCI_GID_PROP) ||
           (oid != ST_PROP_NCI_OID) ||
-          (payload[3] != ST_PROP_NCI_SET_LIB_PASSTHOUGH)) {
+          (payload[3] != ST_PROP_NCI_SET_LIB_PASSTHROUGH)) {
         // passthrough mode: do nothing.
         if (dir_from_upper == MSG_DIR_FROM_NFCC) {
           // post rsp & ntf to have proper logging in stpropnci_cb
@@ -261,6 +347,11 @@ void stpropnci_inform(bool dir_from_upper, const uint8_t* payload,
   }
   if (stpropnci_state.passthrough_mode) {
     // just ignore
+    (void)pthread_mutex_unlock(&reentry_lock);
+    return;
+  }
+  if (payloadlen < 3) {
+    LOG_E("Message payloadlen too short: %d", payloadlen);
     (void)pthread_mutex_unlock(&reentry_lock);
     return;
   }

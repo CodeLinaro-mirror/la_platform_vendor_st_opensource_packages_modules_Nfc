@@ -18,6 +18,8 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+#include <android-base/properties.h>
 #include <stpropnci-internal.h>
 #include <nfa_hci_defs.h>
 #include <nfc_api.h>
@@ -58,6 +60,17 @@ static bool stpropnci_cb_reset_ese_rsp(bool dir_from_upper,
                                        const uint8_t* payload,
                                        const uint16_t payloadlen, uint8_t mt,
                                        uint8_t gid, uint8_t oid);
+static bool stpropnci_prop_st_cb_get_custom_polling_rsp(
+    bool dir_from_upper, const uint8_t* payload, const uint16_t payloadlen,
+    uint8_t mt, uint8_t gid, uint8_t oid);
+static void checkCeRfExchange(uint8_t format, uint16_t data_len,
+                              const uint8_t* p_data, bool last);
+static bool stpropnci_cb_deactivate_idle_rsp(
+    __attribute__((unused)) bool dir_from_upper, const uint8_t* payload,
+    const uint16_t payloadlen, __attribute__((unused)) uint8_t mt,
+    __attribute__((unused)) uint8_t gid, __attribute__((unused)) uint8_t oid);
+static void checkFieldSequence(uint8_t format, uint16_t data_len,
+                               const uint8_t* p_data, bool last);
 
 static const uint8_t ESE_ATR_REG_IDX = 0x01;
 static const uint8_t EVT_SE_SOFT_RESET = 0x11;
@@ -104,14 +117,14 @@ bool stpropnci_process_prop_st(bool inform_only, bool dir_from_upper,
         case ST_PROP_NCI_OID:  // command from extensions
           /******************* NFC OEM ext CMD ***********************/
           switch (payload[3]) {
-            case ST_PROP_NCI_SET_LIB_PASSTHOUGH: {
+            case ST_PROP_NCI_SET_LIB_PASSTHROUGH: {
               LOG_I("Set passthrough mode: %02hhx", payload[4]);
               stpropnci_state.passthrough_mode = (payload[4] == 0x01);
               // and respond
               NCI_MSG_BLD_HDR0(pp, NCI_MT_RSP, NCI_GID_PROP);
               NCI_MSG_BLD_HDR1(pp, ST_PROP_NCI_OID);
               paylen = pp++;
-              UINT8_TO_STREAM(pp, ST_PROP_NCI_SET_LIB_PASSTHOUGH);
+              UINT8_TO_STREAM(pp, ST_PROP_NCI_SET_LIB_PASSTHROUGH);
               UINT8_TO_STREAM(pp, NCI_STATUS_OK);
               *paylen = pp - (paylen + 1);
               *buflen = pp - buf;
@@ -183,7 +196,7 @@ bool stpropnci_process_prop_st(bool inform_only, bool dir_from_upper,
                                       *stpropnci_state.tmpbufflen, nullptr);
             } break;
 
-            case ST_PROP_NCI_SETUP_ADPU_GATE: {
+            case ST_PROP_NCI_SETUP_APDU_GATE: {
               if (stpropnci_state.apdu_gate_ready) {
                 // Send SOFT RESET
                 if (!stpropnci_prop_st_send_hci(
@@ -230,7 +243,7 @@ bool stpropnci_process_prop_st(bool inform_only, bool dir_from_upper,
               }
             } break;
 
-            case ST_PROP_NCI_TRANSCEIVE_ADPU_GATE: {
+            case ST_PROP_NCI_TRANSCEIVE_APDU_GATE: {
               if (stpropnci_state.apdu_gate_ready) {
                 if (!stpropnci_prop_st_send_hci(
                         stpropnci_state.apdu_pipe_id & 0x7F, NFA_HCI_EVENT_TYPE,
@@ -287,6 +300,12 @@ bool stpropnci_process_prop_st(bool inform_only, bool dir_from_upper,
               stpropnci_state.is_ese_felica_enabled =
                   ((payload[4] & 0xFF) == 0x01 ? true : false);
 
+              // Save to configuration file
+              stpropnci_cfg_write_value(STPROPNCI_CFG_FELICA_ESE_SUPPORT,
+                                        stpropnci_state.is_ese_felica_enabled
+                                            ? STPROPNCI_CFG__true
+                                            : STPROPNCI_CFG__false);
+
               NCI_MSG_BLD_HDR0(pp, NCI_MT_RSP, NCI_GID_PROP);
               NCI_MSG_BLD_HDR1(pp, ST_PROP_NCI_OID);
               paylen = pp++;
@@ -298,6 +317,13 @@ bool stpropnci_process_prop_st(bool inform_only, bool dir_from_upper,
               handled =
                   stpropnci_pump_post(MSG_DIR_TO_STACK, stpropnci_state.tmpbuff,
                                       *stpropnci_state.tmpbufflen, nullptr);
+
+              // Resend last EE discovery req, so stack triggers an LMRT update.
+              if (stpropnci_state.last_ee_discovery_req_length) {
+                (void)stpropnci_pump_post(
+                    MSG_DIR_TO_STACK, stpropnci_state.last_ee_discovery_req,
+                    stpropnci_state.last_ee_discovery_req_length, nullptr);
+              }
               break;
 
             case ST_PROP_SET_RF_CUSTOM_POLL_FRAME:
@@ -327,6 +353,74 @@ bool stpropnci_process_prop_st(bool inform_only, bool dir_from_upper,
                     *stpropnci_state.tmpbufflen,
                     stpropnci_prop_st_cb_set_custom_polling_rsp);
               }
+              break;
+
+            case ST_PROP_GET_RF_CUSTOM_POLL_FRAME:
+              NCI_MSG_BLD_HDR0(pp, NCI_MT_CMD, NCI_GID_PROP);  // idx 0
+              NCI_MSG_BLD_HDR1(
+                  pp, ST_NCI_MSG_PROP_RF_GET_CUST_PASSIVE_POLL_FRAME);  // idx
+              paylen = pp++;
+              *paylen = pp - (paylen + 1);
+              *buflen = pp - buf;
+              // send it back
+              handled = stpropnci_pump_post(
+                  MSG_DIR_TO_NFCC, stpropnci_state.tmpbuff,
+                  *stpropnci_state.tmpbufflen,
+                  stpropnci_prop_st_cb_get_custom_polling_rsp);
+              break;
+
+            case ST_PROP_TEST_INJECT_NCI:
+              // just inject the payload as is to NFCC, for test purpose
+              // only supported on debuggable builds
+              if (android::base::GetBoolProperty("ro.debuggable", false)) {
+                handled =
+                    stpropnci_pump_post(MSG_DIR_TO_NFCC, payload, payloadlen,
+                                        stpropnci_cb_passthrough_rsp);
+              } else {
+                LOG_E(
+                    "Injecting NCI message is only supported on debuggable "
+                    "builds");
+                stpropnci_build_prop_status_rsp(
+                    stpropnci_state.tmpbuff, stpropnci_state.tmpbufflen,
+                    ST_PROP_NCI_OID, payload[3], NCI_STATUS_NOT_SUPPORTED);
+                // send it back
+                handled = stpropnci_pump_post(
+                    MSG_DIR_TO_STACK, stpropnci_state.tmpbuff,
+                    *stpropnci_state.tmpbufflen, nullptr);
+              }
+              break;
+
+            case ST_PROP_NCI_GET_ROUTING_TABLE_FREE_SIZE:
+              // return content of stpropnci_state.rt_free_size
+              NCI_MSG_BLD_HDR0(pp, NCI_MT_RSP, NCI_GID_PROP);  // idx 0
+              NCI_MSG_BLD_HDR1(pp, ST_PROP_NCI_OID);           // idx 1
+              paylen = pp++;
+              UINT8_TO_STREAM(pp, ST_PROP_NCI_GET_ROUTING_TABLE_FREE_SIZE);
+              UINT8_TO_STREAM(pp, NCI_STATUS_OK);
+              UINT8_TO_STREAM(pp, (stpropnci_state.rt_free_size >> 8) & 0xFF);
+              UINT8_TO_STREAM(pp, stpropnci_state.rt_free_size & 0xFF);
+              *paylen = pp - (paylen + 1);
+              *buflen = pp - buf;
+              handled =
+                  stpropnci_pump_post(MSG_DIR_TO_STACK, stpropnci_state.tmpbuff,
+                                      *stpropnci_state.tmpbufflen, nullptr);
+              break;
+
+            case ST_PROP_DISCARD_FW_LOGS:
+              stpropnci_state.discard_fw_logs =
+                  ((payload[4] & 0xFF) == 0x01 ? true : false);
+
+              NCI_MSG_BLD_HDR0(pp, NCI_MT_RSP, NCI_GID_PROP);
+              NCI_MSG_BLD_HDR1(pp, ST_PROP_NCI_OID);
+              paylen = pp++;
+              UINT8_TO_STREAM(pp, ST_PROP_DISCARD_FW_LOGS);
+              UINT8_TO_STREAM(pp, NCI_STATUS_OK);
+              *paylen = pp - (paylen + 1);
+              *buflen = pp - buf;
+              // send it back
+              handled =
+                  stpropnci_pump_post(MSG_DIR_TO_STACK, stpropnci_state.tmpbuff,
+                                      *stpropnci_state.tmpbufflen, nullptr);
               break;
 
             default:
@@ -394,7 +488,14 @@ bool stpropnci_process_prop_st(bool inform_only, bool dir_from_upper,
       /*********************************************************************/
       /***                RSP                     ***/
       /*********************************************************************/
-      LOG_E(" Unexpected RSP to process, should be always via cb. let through");
+      switch (oid) {
+        default:
+          /******************* default ***********************/
+          LOG_E(
+              " Unexpected RSP to process, should be always via cb. let "
+              "through");
+          break;
+      }
       return false;
 
     case NCI_MT_NTF:
@@ -477,10 +578,11 @@ bool stpropnci_process_prop_st(bool inform_only, bool dir_from_upper,
             case ST_NCI_PROP_LOG:
               // Parse FW NTF
               parse_fw_ntf(payload, payloadlen);
-
-              // We have no further processing at the moment.
-              // we may add more workarounds here later.
-              handled = true;
+              if (stpropnci_state.discard_fw_logs) {
+                handled = true;
+              } else {
+                handled = false;
+              }
               break;
 
             default:
@@ -525,7 +627,7 @@ void stpropnci_st_set_hal_passthrough() {
   NCI_MSG_BLD_HDR0(pp, NCI_MT_CMD, NCI_GID_PROP);
   NCI_MSG_BLD_HDR1(pp, ST_PROP_NCI_OID);
   paylen = pp++;
-  UINT8_TO_STREAM(pp, ST_PROP_NCI_SET_LIB_PASSTHOUGH);
+  UINT8_TO_STREAM(pp, ST_PROP_NCI_SET_LIB_PASSTHROUGH);
   UINT8_TO_STREAM(pp, 0x01);  // enable passthrough
   *paylen = pp - (paylen + 1);
   *buflen = pp - buf;
@@ -608,7 +710,7 @@ static bool stpropnci_prop_st_cb_apdu_gate_atr(const uint8_t* payload,
         }
       }
 
-      // Check that there is a bitmap for next level until level 3, i.e
+      // Check that there is a bitmap for next level until level 3, i.e.
       // there is a TDi
       if (payload[bwi_idx] & 0x80) {
         level++;
@@ -646,7 +748,7 @@ static bool stpropnci_prop_st_cb_apdu_gate_atr(const uint8_t* payload,
   NCI_MSG_BLD_HDR0(pp, NCI_MT_RSP, NCI_GID_PROP);
   NCI_MSG_BLD_HDR1(pp, ST_PROP_NCI_OID);
   paylen = pp++;
-  UINT8_TO_STREAM(pp, ST_PROP_NCI_SETUP_ADPU_GATE);
+  UINT8_TO_STREAM(pp, ST_PROP_NCI_SETUP_APDU_GATE);
   UINT8_TO_STREAM(pp, status);
   UINT8_TO_STREAM(pp, stpropnci_state.tx_waiting_time >> 8);
   UINT8_TO_STREAM(pp, stpropnci_state.tx_waiting_time & 0xFF);
@@ -669,11 +771,11 @@ static bool stpropnci_prop_st_cb_apdu_gate_atr(const uint8_t* payload,
 *******************************************************************************/
 static bool stpropnci_prop_st_cb_apdu_gate_transceive(
     const uint8_t* payload, const uint16_t payloadlen) {
-  int status = NCI_STATUS_OK;
   uint8_t* buf = stpropnci_state.tmpbuff;
   uint16_t* buflen = stpropnci_state.tmpbufflen;
   uint8_t *pp = buf, *paylen;
   uint8_t type, instruction;
+  bool res = false;
 
   stpropnci_tmpbuff_reset();
   LOG_D("0x%x 0x%x 0x%x", payload[0], payload[1], payload[2]);
@@ -693,8 +795,14 @@ static bool stpropnci_prop_st_cb_apdu_gate_transceive(
   NCI_MSG_BLD_HDR0(pp, NCI_MT_NTF, NCI_GID_PROP);
   NCI_MSG_BLD_HDR1(pp, ST_PROP_NCI_OID);
   paylen = pp++;
-  UINT8_TO_STREAM(pp, ST_PROP_NCI_TRANSCEIVE_ADPU_GATE);
+  UINT8_TO_STREAM(pp, ST_PROP_NCI_TRANSCEIVE_APDU_GATE);
   UINT8_TO_STREAM(pp, NFC_STATUS_OK);
+
+  if (payloadlen < 2) {
+    LOG_E("Invalid payload length");
+    return false;
+  }
+
   if (instruction == EVT_TRANSMIT_DATA) {
     ARRAY_TO_STREAM(pp, (payload + 2), payloadlen - 2);
   }
@@ -702,8 +810,10 @@ static bool stpropnci_prop_st_cb_apdu_gate_transceive(
   *paylen = pp - (paylen + 1);
   *buflen = pp - buf;
   // send it back
-  return stpropnci_pump_post(MSG_DIR_TO_STACK, stpropnci_state.tmpbuff,
-                             *stpropnci_state.tmpbufflen, nullptr);
+  res = stpropnci_pump_post(MSG_DIR_TO_STACK, stpropnci_state.tmpbuff,
+                            *stpropnci_state.tmpbufflen, nullptr);
+
+  return res;
 }
 
 /*******************************************************************************
@@ -834,6 +944,11 @@ bool stpropnci_prop_st_hci_reassembly_cb(
     return false;
   }
 
+  if (payloadlen < 3 + len || len == 0 || (first && len < 2)) {
+    LOG_E("Invalid HCI data packet length");
+    return false;
+  }
+
   cb = (pp[0] & 0x80) ? 1 : 0;
   if (!first) {
     // Skip first byte
@@ -891,6 +1006,15 @@ void parse_fw_ntf(const uint8_t* payload, const uint16_t payloadlen) {
     // check that eSE behavior is OK ( no repeat frames)
     eseMonitor(payload[3], current_tlv_length, payload + current_tlv_pos,
                current_tlv_pos + current_tlv_length >= payloadlen);
+
+    // Check RF
+    checkCeRfExchange(payload[3], current_tlv_length, payload + current_tlv_pos,
+                      current_tlv_pos + current_tlv_length >= payloadlen);
+
+    // Check Field sequence
+    checkFieldSequence(payload[3], current_tlv_length,
+                       payload + current_tlv_pos,
+                       current_tlv_pos + current_tlv_length >= payloadlen);
 
     // go to next TLV
     current_tlv_pos = current_tlv_pos + current_tlv_length;
@@ -1024,6 +1148,12 @@ void eseMonitor(uint8_t format, uint16_t data_len, const uint8_t* p_data,
   uint8_t* buf = stpropnci_state.tmpbuff;
   uint16_t* buflen = stpropnci_state.tmpbufflen;
   uint8_t *pp = buf, *paylen;
+  bool is_ese_stuck = false;
+
+  if (stpropnci_state.is_ese_stuck) {
+    LOG_I("ESE stuck and recovery already in progress, ignore FW log");
+    return;
+  }
 
   if ((format & 0x1) == 1) {
     data_len -= 4;  // ignore the timestamp
@@ -1051,10 +1181,14 @@ void eseMonitor(uint8_t format, uint16_t data_len, const uint8_t* p_data,
     return;
   }
 
-  if (p_data[0] >= FWLOG_T_RxAct && p_data[0] <= FWLOG_T_RxErr) {
+  if (p_data[0] >= FWLOG_T_RxAct && p_data[0] <= FWLOG_T_RxErr &&
+      !(p_data[0] == FWLOG_T_RxCtrl && p_data[1] == 0x09 &&
+        p_data[4] == 0xF9)) {
     // We received something, we can reset Tx counter
     stpropnci_state.last_tx_cnt = 0;
     stpropnci_state.last_tx_len = 0;
+
+    stpropnci_state.last_rx_cnt++;
 
     // check if it is a ANY_SET_PARAM e.g. TT LL SS RL 86 A3 01 07 00
     if ((data_len >= 8) && ((p_data[4] & 0xC0) == 0x80)) {
@@ -1109,43 +1243,42 @@ void eseMonitor(uint8_t format, uint16_t data_len, const uint8_t* p_data,
           stpropnci_state.last_rx_param_len = 0;
         }
       }
+    } else if (stpropnci_state.last_rx_cnt >= 10) {
+      is_ese_stuck = true;
+      LOG_E(
+          "Same frame repeat on SWP(Rx), Start task disable/reset eSE, restart "
+          "service");
     }
   }
 
   if (p_data[0] > FWLOG_T_TxAct && p_data[0] <= FWLOG_T_TxIr) {
-    // CLF sent this frame, compare and record.
-    if ((data_len == stpropnci_state.last_tx_len) &&
-        !memcmp(stpropnci_state.last_tx, p_data + 2,
-                data_len < 7 ? data_len - 2 : 5)) {
-      // identical with the last frame we sent
-      stpropnci_state.last_tx_cnt++;
-      if (stpropnci_state.last_tx_cnt >= 30) {
-        // Send PROP_TEST_RESET_ST54J_SE then restart NFC
-        LOG_E(
-            "Same frame repeat on SWP, Start task disable/reset eSE, restart "
-            "service");
-        stpropnci_state.is_ese_stuck = true;
-        // Send CMD to disable eSE
-        NCI_MSG_BLD_HDR0(pp, NCI_MT_CMD, NCI_GID_EE_MANAGE);
-        NCI_MSG_BLD_HDR1(pp, NCI_MSG_NFCEE_MODE_SET);
-        paylen = pp++;
-        UINT8_TO_STREAM(pp, 0x86);
-        UINT8_TO_STREAM(pp, 0x00);
+    stpropnci_state.last_tx_cnt++;
+    stpropnci_state.last_rx_cnt = 0;
 
-        *paylen = pp - (paylen + 1);
-        *buflen = pp - buf;
-        // send it back
-        stpropnci_pump_post(MSG_DIR_TO_NFCC, stpropnci_state.tmpbuff,
-                            *stpropnci_state.tmpbufflen,
-                            stpropnci_cb_disable_ese_rsp);
-      }
-    } else {
-      // different frame, store this one
-      stpropnci_state.last_tx_cnt = 0;
-      memcpy(stpropnci_state.last_tx, p_data + 2,
-             data_len < 7 ? data_len - 2 : 5);
-      stpropnci_state.last_tx_len = data_len;
+    if (stpropnci_state.last_tx_cnt >= 10) {
+      is_ese_stuck = true;
+      // Send PROP_TEST_RESET_ST54J_SE then restart NFC
+      LOG_E(
+          "Same frame repeat on SWP, Start task disable/reset eSE, restart "
+          "service");
     }
+  }
+
+  if (is_ese_stuck) {
+    stpropnci_state.is_ese_stuck = true;
+    // Send CMD to disable eSE
+    NCI_MSG_BLD_HDR0(pp, NCI_MT_CMD, NCI_GID_EE_MANAGE);
+    NCI_MSG_BLD_HDR1(pp, NCI_MSG_NFCEE_MODE_SET);
+    paylen = pp++;
+    UINT8_TO_STREAM(pp, 0x86);
+    UINT8_TO_STREAM(pp, 0x00);
+
+    *paylen = pp - (paylen + 1);
+    *buflen = pp - buf;
+    // send it back
+    stpropnci_pump_post(MSG_DIR_TO_NFCC, stpropnci_state.tmpbuff,
+                        *stpropnci_state.tmpbufflen,
+                        stpropnci_cb_disable_ese_rsp);
   }
 }
 
@@ -1219,4 +1352,260 @@ static bool stpropnci_cb_reset_ese_rsp(
   }
 
   return true;
+}
+/*******************************************************************************
+**
+** Function         stpropnci_cb_get_custom_polling_rsp
+**
+** Description      Process the response from
+*ST_NCI_MSG_PROP_RF_GET_CUST_PASSIVE_POLL_FRAME
+**
+** Returns          bytes returned by FW
+**
+*******************************************************************************/
+static bool stpropnci_prop_st_cb_get_custom_polling_rsp(
+    bool dir_from_upper, const uint8_t* payload, const uint16_t payloadlen,
+    uint8_t mt, uint8_t gid, uint8_t oid) {
+  uint8_t* buf = stpropnci_state.tmpbuff;
+  uint16_t* buflen = stpropnci_state.tmpbufflen;
+  uint8_t *pp = buf, *paylen;
+
+  stpropnci_tmpbuff_reset();
+
+  // build the response to stack
+  NCI_MSG_BLD_HDR0(pp, NCI_MT_RSP, NCI_GID_PROP);
+  NCI_MSG_BLD_HDR1(pp, ST_PROP_NCI_OID);
+  paylen = pp++;
+  UINT8_TO_STREAM(pp, ST_PROP_GET_RF_CUSTOM_POLL_FRAME);
+  ARRAY_TO_STREAM(pp, payload + 3, payloadlen - 3);
+
+  // Update the pending fields
+  *paylen = pp - (paylen + 1);
+  *buflen = pp - buf;
+
+  return stpropnci_pump_post(MSG_DIR_TO_STACK, stpropnci_state.tmpbuff,
+                             *stpropnci_state.tmpbufflen, nullptr);
+}
+
+/*******************************************************************************
+**
+** Function         checkCeRfExchange
+**
+** Description      Checks FW logs to detect any abnormal CE RF flow
+**
+** Returns          -
+**
+*******************************************************************************/
+void checkCeRfExchange(uint8_t format, uint16_t data_len, const uint8_t* p_data,
+                       bool last) {
+  uint8_t* buf = stpropnci_state.tmpbuff;
+  uint16_t* buflen = stpropnci_state.tmpbufflen;
+  uint8_t *pp = buf, *paylen;
+  uint8_t rx_data = 0;
+  int length = 0;
+  bool type_a = false;
+
+  if (!((p_data[0] == FWLOG_T_CERxError) || (p_data[0] == FWLOG_T_CERx) ||
+        (p_data[0] == FWLOG_T_CETx) || (p_data[0] == FWLOG_T_fieldOff) ||
+        (p_data[0] == FWLOG_T_fieldSenseStopped))) {
+    // Only take into account RF events
+    return;
+  }
+  if ((format & 0x1) == 1) {
+    data_len -= 4;  // ignore the timestamp
+  }
+
+  if (data_len > 3) {
+    // Check if Type A
+    type_a = (((p_data[2] & 0xF) == 0x01) || ((p_data[2] & 0xF) == 0x03));
+  }
+
+  if (FORMAT_IS_ST21NFCD(format)) {
+    if (p_data[0] == FWLOG_T_CERxError) {
+      length = (p_data[5] << 8) | p_data[6];
+      rx_data = p_data[7];
+    } else if (p_data[0] == FWLOG_T_CERx) {
+      length = (p_data[4] << 8) | p_data[5];
+      rx_data = p_data[6];
+    }
+  } else if (FORMAT_IS_ST54J(format)) {
+    if (p_data[0] == FWLOG_T_CERxError) {
+      length = (p_data[6] << 8) | p_data[7];
+      rx_data = p_data[8];
+    } else if (p_data[0] == FWLOG_T_CERx) {
+      length = (p_data[5] << 8) | p_data[6];
+      rx_data = p_data[7];
+    }
+  } else if (FORMAT_IS_ST54L(format)) {
+    if (p_data[0] == FWLOG_T_CERxError) {
+      length = (p_data[6] << 8) | p_data[7];
+      rx_data = p_data[8];
+    } else if (p_data[0] == FWLOG_T_CERx) {
+      length = (p_data[3] << 8) | p_data[4];
+      rx_data = p_data[5];
+    }
+  } else {
+    LOG_E("Unknown FW log format for CE RF exchange");
+    return;
+  }
+
+  // Look for RATS
+  if (((p_data[0] == FWLOG_T_CERxError) || (p_data[0] == FWLOG_T_CERx)) &&
+      type_a && (length == 2) && (rx_data == RF_CE_RATS_B0)) {
+    stpropnci_state.rf_ce_rats_seq = RF_CE_RATS_RX;
+    stpropnci_state.rf_ce_wupa_rx_cnt = 0;
+  } else if ((p_data[0] == FWLOG_T_CETx) &&
+             (stpropnci_state.rf_ce_rats_seq == RF_CE_RATS_RX)) {
+    stpropnci_state.rf_ce_rats_seq |= RF_CE_ATS_TX;
+  } else if (((p_data[0] == FWLOG_T_CERxError) ||
+              (p_data[0] == FWLOG_T_CERx)) &&
+             type_a && (length == 1) &&
+             ((rx_data == RF_CE_WUPA) || (rx_data == RF_CE_REQA)) &&
+             (stpropnci_state.rf_ce_rats_seq ==
+              (RF_CE_RATS_RX | RF_CE_ATS_TX))) {
+    stpropnci_state.rf_ce_wupa_rx_cnt++;
+    if (stpropnci_state.rf_ce_wupa_rx_cnt == RF_CE_MAX_WUPA_RX) {
+      // trigger discovery restart
+      LOG_E("REQ/WUPA after ATS, restart discovery");
+
+      if (stpropnci_state.is_rfst_not_idle) {
+        // Send RF_DEACTIVATE_CMD(idle)
+        NCI_MSG_BLD_HDR0(pp, NCI_MT_CMD, NCI_GID_RF_MANAGE);
+        NCI_MSG_BLD_HDR1(pp, NCI_MSG_RF_DEACTIVATE);
+        paylen = pp++;
+        UINT8_TO_STREAM(pp, 0x00);  // type idle
+
+        *paylen = pp - (paylen + 1);
+        *buflen = pp - buf;
+        // send it back
+        stpropnci_pump_post(MSG_DIR_TO_NFCC, stpropnci_state.tmpbuff,
+                            *stpropnci_state.tmpbufflen,
+                            stpropnci_cb_deactivate_idle_rsp);
+      } else {
+        LOG_I("State is RFST_IDLE, cannot send deactivate cmd");
+      }
+      stpropnci_state.rf_ce_rats_seq = 0;
+      stpropnci_state.rf_ce_wupa_rx_cnt = 0;
+    }
+  } else {
+    stpropnci_state.rf_ce_rats_seq = 0;
+    stpropnci_state.rf_ce_wupa_rx_cnt = 0;
+  }
+}
+
+/*******************************************************************************
+**
+** Function         stpropnci_cb_deactivate_idle_rsp
+**
+** Description      Discovery restart sequence, deactivate to idle completed
+**
+** Returns          true if success
+**
+*******************************************************************************/
+static bool stpropnci_cb_deactivate_idle_rsp(
+    __attribute__((unused)) bool dir_from_upper, const uint8_t* payload,
+    const uint16_t payloadlen, __attribute__((unused)) uint8_t mt,
+    __attribute__((unused)) uint8_t gid, __attribute__((unused)) uint8_t oid) {
+  uint8_t* buf = stpropnci_state.tmpbuff;
+  uint16_t* buflen = stpropnci_state.tmpbufflen;
+  uint8_t *pp = buf, *paylen;
+
+  // Check status
+  if (payload[3] != 0x00) {
+    LOG_E("status NOK, restart NFC service");
+    // Restart NFC service
+    stpropnci_send_core_reset_ntf_recovery(0x01);
+  } else {
+    // Wait 40ms and restart discovery
+    // If any NTF sent, should be received in the meantime
+    usleep(40000);
+    // Send RF_DISCOVER_CMD
+    return stpropnci_pump_post(MSG_DIR_TO_NFCC, stpropnci_state.rf_disc_cmd,
+                               stpropnci_state.rf_disc_cmd_length,
+                               stpropnci_cb_block_rsp);
+  }
+
+  return true;
+}
+
+/*******************************************************************************
+**
+** Function         checkFieldSequence
+**
+** Description      Checks FW logs to detect any abnormal RF Field combo
+**
+** Returns          -
+**
+*******************************************************************************/
+void checkFieldSequence(uint8_t format, uint16_t data_len,
+                        const uint8_t* p_data, bool last) {
+  uint8_t* buf = stpropnci_state.tmpbuff;
+  uint16_t* buflen = stpropnci_state.tmpbufflen;
+  uint8_t *pp = buf, *paylen;
+
+  if ((p_data[0] == FWLOG_T_LogOverwrite) ||
+      (p_data[0] == FWLOG_T_fieldSenseStopped)) {
+    stpropnci_state.field_events = 0;
+    return;
+  }
+
+  if (((p_data[0] < FWLOG_T_fieldOn) || (p_data[0] > FWLOG_T_fieldOwnOff))) {
+    // Only take into account RF Field events
+    return;
+  }
+  if ((format & 0x1) == 1) {
+    data_len -= 4;  // ignore the timestamp
+  }
+
+  // Check Field event
+  if (p_data[0] == FWLOG_T_fieldOn) {
+    stpropnci_state.field_events |= FIELD_EVENT_REMOTE_ON;
+  } else if (p_data[0] == FWLOG_T_fieldOff) {
+    stpropnci_state.field_events &= ~FIELD_EVENT_REMOTE_ON;
+  } else if (p_data[0] == FWLOG_T_fieldOwnOn) {
+    stpropnci_state.field_events |= FIELD_EVENT_OWN_ON;
+  } else if (p_data[0] == FWLOG_T_fieldOwnOff) {
+    stpropnci_state.field_events &= ~FIELD_EVENT_OWN_ON;
+  }
+
+  if (stpropnci_state.field_events ==
+      (FIELD_EVENT_OWN_ON | FIELD_EVENT_REMOTE_ON)) {
+    bool wa_ter29092_needed = false;
+    // Manage WA for TER 29092
+    if (GET_FW_GEN() < 3) {
+      wa_ter29092_needed = true;
+    } else if (IS_FW_GEN_3() && (FW_VERSION_MINOR < 0x07)) {
+      // TER 29092 implemented from FW 2.7
+      wa_ter29092_needed = true;
+    }
+
+    // trigger discovery restart
+    if (stpropnci_state.is_rfst_not_idle && wa_ter29092_needed) {
+      LOG_E(
+          "Both Own Field and Remote Field ON (TER 29092),"
+          " restart discovery");
+
+      // Send RF_DEACTIVATE_CMD(idle)
+      NCI_MSG_BLD_HDR0(pp, NCI_MT_CMD, NCI_GID_RF_MANAGE);
+      NCI_MSG_BLD_HDR1(pp, NCI_MSG_RF_DEACTIVATE);
+      paylen = pp++;
+      UINT8_TO_STREAM(pp, 0x00);  // type idle
+
+      *paylen = pp - (paylen + 1);
+      *buflen = pp - buf;
+      // send it back
+      stpropnci_pump_post(MSG_DIR_TO_NFCC, stpropnci_state.tmpbuff,
+                          *stpropnci_state.tmpbufflen,
+                          stpropnci_cb_deactivate_idle_rsp);
+    } else if (wa_ter29092_needed) {
+      LOG_I(
+          "Both Own Field and Remote Field ON (TER 29092), State is RFST_IDLE, "
+          "cannot send deactivate cmd");
+    } else {
+      LOG_D(
+          "Both Own Field and Remote Field ON, but TER 29092 not applicable "
+          "for this FW, no need to send deactivate cmd");
+    }
+    stpropnci_state.field_events = 0;
+  }
 }

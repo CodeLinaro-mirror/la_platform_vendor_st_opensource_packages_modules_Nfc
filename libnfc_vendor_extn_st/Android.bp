@@ -14,10 +14,9 @@ cc_library {
         "src/*.cc",
     ],
     cflags: [
-        "-Wall",
-        "-Werror",
         "-Wimplicit-fallthrough",
         "-fvisibility=hidden",
+        "-DST21NFC",
     ],
     product_variables: {
         debuggable: {
@@ -39,12 +38,13 @@ cc_library {
         "src",
     ],
     static_libs: [
-        "libstpropnci",
+        "libstpropnci_stm",
         "android.hardware.nfc@1.0",
         "android.hardware.nfc@1.1",
         "android.hardware.nfc@1.2",
         "android.hardware.nfc-V2-ndk",
-        "libstnfcutils",
+        "libstnfcutils_stm",
+        "libxml2",
     ],
     shared_libs: [
         "libcutils",

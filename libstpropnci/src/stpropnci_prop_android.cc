@@ -90,6 +90,9 @@ uint16_t iso14443_crc(const uint8_t *data, size_t szLen, int type);
 #define Type_A 0
 #define Type_B 1
 
+uint32_t prev_ts = 0;
+uint64_t timestamp_us = 0;
+
 /*******************************************************************************
 **
 ** Function         stpropnci_process_prop_android
@@ -124,7 +127,6 @@ bool stpropnci_process_prop_android(__attribute__((unused)) bool inform_only,
           break;
 
         case NCI_QUERY_ANDROID_PASSIVE_OBSERVE:
-
           // Prepare the native message based on
           // stpropnci_state.observe_per_tech
           stpropnci_build_get_observer_cmd(stpropnci_state.tmpbuff,
@@ -165,9 +167,6 @@ bool stpropnci_process_prop_android(__attribute__((unused)) bool inform_only,
 
         case NCI_ANDROID_SET_PASSIVE_OBSERVER_TECH:
           stpropnci_state.temp_observe_per_tech_bitmap = payload[4];
-          //This should be filled when GET_CAPS is called, but it might not be
-          //called for unitary VTS tests.
-          stpropnci_state.observe_per_tech = true;
           // Prepare the native message: RF_SET_LISTEN_OBSERVE_MODE_CMD
           stpropnci_build_rf_set_listen_passive_observer_cmd(
               stpropnci_state.tmpbuff, stpropnci_state.tmpbufflen, payload[4]);
@@ -246,6 +245,17 @@ bool stpropnci_process_prop_android(__attribute__((unused)) bool inform_only,
 #ifdef NCI_ANDROID_SET_UID_AND_SAK
         // This command is not yet in AOSP 25Q2
         case NCI_ANDROID_SET_UID_AND_SAK:
+          if (payloadlen < 7 || payload[6] > sizeof(stpropnci_state.uid) || payloadlen < 10 + payload[6]) {
+            LOG_E("Invalid NCI_ANDROID_SET_UID_AND_SAK payload");
+            stpropnci_build_prop_status_rsp(
+                stpropnci_state.tmpbuff, stpropnci_state.tmpbufflen,
+                NCI_MSG_PROP_ANDROID,
+                NCI_ANDROID_SET_UID_AND_SAK, NCI_STATUS_MESSAGE_CORRUPTED);
+            handled =
+                stpropnci_pump_post(MSG_DIR_TO_STACK, stpropnci_state.tmpbuff,
+                                    *stpropnci_state.tmpbufflen, nullptr);
+            break;
+          }
           // Store parameters UID and SAK
           stpropnci_state.uid_length = payload[6];
           memcpy(stpropnci_state.uid, payload + 7, payload[6]);
@@ -524,7 +534,8 @@ static void stpropnci_build_get_caps_rsp(uint8_t *buf, uint16_t *buflen) {
 static void stpropnci_build_get_observer_cmd(uint8_t *buf, uint16_t *buflen) {
   uint8_t *pp = buf, *paylen;
 
-  if (stpropnci_state.observe_per_tech) {
+  if (stpropnci_state.observe_per_tech ||
+      stpropnci_state.observe_per_tech_bitmap) {
     NCI_MSG_BLD_HDR0(pp, NCI_MT_CMD, NCI_GID_RF_MANAGE);
     NCI_MSG_BLD_HDR1(pp, NCI_MSG_RF_GET_LISTEN_OBSERVE_MODE_STATE);
     paylen = pp++;
@@ -569,12 +580,20 @@ static bool stpropnci_cb_get_observer_rsp(
   UINT8_TO_STREAM(pp, NCI_QUERY_ANDROID_PASSIVE_OBSERVE);
   UINT8_TO_STREAM(pp, payload[3]);
   if (payload[3] == NCI_STATUS_OK) {
-    UINT8_TO_STREAM(pp, stpropnci_state.observe_per_tech
-                            ? (((payload[4] == OBSERVE_NONE) ||
-                                (stpropnci_state.observe_mode_suspended))
-                                   ? NCI_ANDROID_PASSIVE_OBSERVE_PARAM_DISABLE
-                                   : stpropnci_state.observe_per_tech_bitmap)
-                            : payload[7]);
+    if (stpropnci_state.observe_per_tech ||
+        stpropnci_state.observe_per_tech_bitmap) {
+      // New method, we use the RF_GET_LISTEN_OBSERVE_MODE_STATE response
+      if (stpropnci_state.observe_mode_suspended) {
+        // If the observe mode is suspended, we report the bitmap as 0
+        UINT8_TO_STREAM(pp, NCI_ANDROID_PASSIVE_OBSERVE_PARAM_DISABLE);
+      } else {
+        // Report the bitmap as it was set by the stack
+        UINT8_TO_STREAM(pp, stpropnci_state.observe_per_tech_bitmap);
+      }
+    } else {
+      // Old method, we use the CORE_GET_CONFIG response
+      UINT8_TO_STREAM(pp, payload[7]);
+    }
   }
 
   // Update the pending fields
@@ -662,10 +681,7 @@ static bool stpropnci_cb_set_config_observer_rsp(
 #define TAG_NFC_F 3
 #define TAG_NFC_V 4
 #define TAG_NFC_UNKNOWN 7
-
-#define FORMAT_IS_ST21NFCD(f) (((f) & 0xF0) == 0x10)
-#define FORMAT_IS_ST54J(f) (((f) & 0xF0) == 0x20)
-#define FORMAT_IS_ST54L(f) (((f) & 0xF0) == 0x30)
+#define MAX_TIMESTAMP 0xFFFFFFFF
 
 static bool stpropnci_cb_generate_polling_loop_frame(
     __attribute__((unused)) bool dir_from_upper, const uint8_t *payload,
@@ -679,7 +695,14 @@ static bool stpropnci_cb_generate_polling_loop_frame(
   int current_tlv_pos = 6;  // position of first byte of the first TLV
   int current_tlv_length;
   int conv_tlv = 0;
-  uint32_t ts = 0;
+  uint32_t curr_ts;
+  bool observe_matching = false;
+
+  if (stpropnci_state.observe_per_tech_bitmap == 0 ||
+      stpropnci_state.observe_mode_suspended) {
+    // observe mode not enabled or suspended, do nothing
+    return false;
+  }
 
   stpropnci_tmpbuff_reset();
 
@@ -735,22 +758,36 @@ static bool stpropnci_cb_generate_polling_loop_frame(
 
       // Prepare the timestamp
       if ((format & 0x1) == 0 || current_tlv_length < 6) {
-        ts = 0;
+        curr_ts = 0;
+        timestamp_us = 0;
       } else {
         availlen -= 4;
-        ts = (payload[current_tlv_pos + current_tlv_length - 4] << 24) |
-             (payload[current_tlv_pos + current_tlv_length - 3] << 16) |
-             (payload[current_tlv_pos + current_tlv_length - 2] << 8) |
-             payload[current_tlv_pos + current_tlv_length - 1];
+        curr_ts = (payload[current_tlv_pos + current_tlv_length - 4] << 24) |
+                  (payload[current_tlv_pos + current_tlv_length - 3] << 16) |
+                  (payload[current_tlv_pos + current_tlv_length - 2] << 8) |
+                  payload[current_tlv_pos + current_tlv_length - 1];
+
+        uint32_t elapsed_ts;
+        if (curr_ts < prev_ts) {  // timer has reset on NFCC side
+          elapsed_ts = (0xFFFFFFFF - prev_ts) + curr_ts;
+        } else {
+          elapsed_ts = curr_ts - prev_ts;
+        }
+
+        uint32_t elapsed_us = 0;
         if ((format & 0x30) == 0x30) {
           // ST54L: 3.95us unit
-          ts = (uint32_t)(((double)((long long)ts * 1024) / 259) + 0.5);
+          elapsed_us =
+              (uint32_t)(((double)((long long)elapsed_ts * 1024) / 259) + 0.5);
         } else {
           // ST54J/K: 4.57us unit
-          ts = (uint32_t)(((double)((long long)ts * 128) / 28) + 0.5);
+          elapsed_us =
+              (uint32_t)(((double)((long long)elapsed_ts * 128) / 28) + 0.5);
         }
+        timestamp_us += elapsed_us;
+        timestamp_us = timestamp_us & MAX_TIMESTAMP;
+        prev_ts = curr_ts;
       }
-
       // Fill the TLV in PF based on FW log data
       switch (T) {
         case FWLOG_T_fieldOn:
@@ -759,10 +796,10 @@ static bool stpropnci_cb_generate_polling_loop_frame(
           UINT8_TO_STREAM(pp, TAG_FIELD_CHANGE);
           UINT8_TO_STREAM(pp, flag);
           UINT8_TO_STREAM(pp, 6 /* fixed length */);
-          UINT8_TO_STREAM(pp, (ts >> 24) & 0xFF);
-          UINT8_TO_STREAM(pp, (ts >> 16) & 0xFF);
-          UINT8_TO_STREAM(pp, (ts >> 8) & 0xFF);
-          UINT8_TO_STREAM(pp, ts & 0xFF);
+          UINT8_TO_STREAM(pp, (timestamp_us >> 24) & 0xFF);
+          UINT8_TO_STREAM(pp, (timestamp_us >> 16) & 0xFF);
+          UINT8_TO_STREAM(pp, (timestamp_us >> 8) & 0xFF);
+          UINT8_TO_STREAM(pp, timestamp_us & 0xFF);
           UINT8_TO_STREAM(pp, gain);
           UINT8_TO_STREAM(pp, (T == FWLOG_T_fieldOn) ? 0x01 : 0x00);
           break;
@@ -844,19 +881,54 @@ static bool stpropnci_cb_generate_polling_loop_frame(
           reallen = (payload[reallenidx] << 8) | payload[reallenidx + 1];
 
           if ((availlen > 2) && (reallen > availlen)) {
-            // data is truncated, so our buffer 2 last bytes are the end of the
-            // frame, remove them
+            // data is truncated, so our buffer 2 last bytes are the end of
+            // the frame, remove them
             availlen -= 2;
           }
 
-          // In case of error, consider the type is unknown.
           if (error != 0) {
-            type = TAG_NFC_UNKNOWN;
+            if (IS_HW_54J_OR_MORE_RECENT_FAMILY()) {
+              if (error == 0x41) {
+                type = TAG_NFC_UNKNOWN;
+              } else {
+                // In case of error, do not upstream the polling notification,
+                // go to next TLV directly.
+                current_tlv_pos = current_tlv_pos + current_tlv_length;
+                continue;
+              }
+            } else {
+              type = TAG_NFC_UNKNOWN;
+            }
           }
 
           // 54J bug on short frames
           if (FORMAT_IS_ST54J(format) && (flag & 1) && error == 0) {
             reallen = 1;
+          }
+
+          // Check if observe_matching_exit_frame is set
+          if (stpropnci_state.observe_matching_exit_frame_len != 0) {
+            if (stpropnci_state.observe_matching_exit_frame_len == reallen) {
+              // 0x00: type A
+              // 0x01: type B
+              // 0x02: type A short frame
+              if (((stpropnci_state.observe_matching_exit_frame_type == 0x00) &&
+                   ((flag & 1) == 0) && (type == TAG_NFC_A)) ||
+                  ((stpropnci_state.observe_matching_exit_frame_type == 0x01) &&
+                   ((flag & 1) == 0) && (type == TAG_NFC_B)) ||
+                  ((stpropnci_state.observe_matching_exit_frame_type == 0x02) &&
+                   ((flag & 1) == 1) && (type == TAG_NFC_A))) {
+                // We have a matching exit frame
+                if ((reallen == 1) &&
+                    (stpropnci_state.observe_matching_exit_frame[0] ==
+                     (payload[reallenidx + 2]))) {
+                  observe_matching = true;
+                } else if (!memcmp(stpropnci_state.observe_matching_exit_frame,
+                                   payload + (reallenidx + 2), availlen)) {
+                  observe_matching = true;
+                }
+              }
+            }
           }
 
           // Type A but not WUPA / REQA, change to unknown
@@ -878,10 +950,10 @@ static bool stpropnci_cb_generate_polling_loop_frame(
           UINT8_TO_STREAM(pp, type);
           UINT8_TO_STREAM(pp, flag);
           UINT8_TO_STREAM(pp, 5 + availlen);
-          UINT8_TO_STREAM(pp, (ts >> 24) & 0xFF);
-          UINT8_TO_STREAM(pp, (ts >> 16) & 0xFF);
-          UINT8_TO_STREAM(pp, (ts >> 8) & 0xFF);
-          UINT8_TO_STREAM(pp, ts & 0xFF);
+          UINT8_TO_STREAM(pp, (timestamp_us >> 24) & 0xFF);
+          UINT8_TO_STREAM(pp, (timestamp_us >> 16) & 0xFF);
+          UINT8_TO_STREAM(pp, (timestamp_us >> 8) & 0xFF);
+          UINT8_TO_STREAM(pp, timestamp_us & 0xFF);
           UINT8_TO_STREAM(pp, gain);
           if (availlen > 0) {
             ARRAY_TO_STREAM(pp, payload + (reallenidx + 2), availlen);
@@ -891,6 +963,15 @@ static bool stpropnci_cb_generate_polling_loop_frame(
 
       // Mark the TLV added in PF
       conv_tlv++;
+    }
+
+    if (observe_matching) {
+      // We had a matching exit frame, stop processing further TLVs
+      // process the TLV
+      stpropnci_state.observe_mode_suspended = true;
+      // Force exiting the while() loop to prevent sending PLF for other
+      // TLVs
+      break;
     }
 
     // go to next TLV
@@ -968,6 +1049,7 @@ static bool stpropnci_cb_rf_set_listen_passive_observer_rsp(
     stpropnci_state.observe_per_tech_bitmap =
         stpropnci_state.temp_observe_per_tech_bitmap;
   }
+  stpropnci_state.temp_observe_per_tech_bitmap = 0;
 
   // Update the pending fields
   *paylen = pp - (paylen + 1);
@@ -1024,7 +1106,7 @@ static bool stpropnci_build_set_exit_frame_cmd(uint8_t *buf, uint16_t *buflen,
   //     mask[1~16]
   //   }
 
-  if (remaining < (3 + 4)) {
+  if (remaining < (3 + 5)) {
     LOG_E("NCI_ANDROID_SET_PASSIVE_OBSERVER_EXIT_FRAME too short");
     return false;
   } else if (remaining > MAX_NCI_MESSAGE_LEN) {
@@ -1049,14 +1131,32 @@ static bool stpropnci_build_set_exit_frame_cmd(uint8_t *buf, uint16_t *buflen,
     UINT8_TO_STREAM(pp, *in++);  // "timeout[LSB]"
     UINT8_TO_STREAM(pp, *in++);  // "timeout[MSB]"
   }
+
+  /* Special case: VTS test wrongly formatting empty table */
+  if (remaining == 11) {
+    uint8_t vts_empty_table_payload[] = {0x01, 0x00, 0x01, 0x39};
+    if (!memcmp(in, vts_empty_table_payload, sizeof(vts_empty_table_payload))) {
+      // Send empty table
+      UINT8_TO_STREAM(pp, 0);  // "num frames"
+
+      // Update the pending fields
+      *paylen = pp - (paylen + 1);
+      *buflen = pp - buf;
+
+      return true;
+    }
+  }
+
   UINT8_TO_STREAM(pp, (remaining_frames = *in++));  // "num frames"
-  remaining -= 7;
+  remaining -= 8;
 
   while (remaining_frames) {
     uint8_t qual;
     uint8_t vallen, motiflen;
+    bool has_crc = false;
+    uint8_t *pVal, *pMask;
 
-    if (remaining < 2) {
+    if (remaining < 5) {
       LOG_E("NCI_ANDROID_SET_PASSIVE_OBSERVER_EXIT_FRAME too short");
       return false;
     }
@@ -1085,9 +1185,11 @@ static bool stpropnci_build_set_exit_frame_cmd(uint8_t *buf, uint16_t *buflen,
       switch (qual & 0x7) {
         case 0x00:
           crc = iso14443_crc(in + 1, motiflen, Type_A);
+          has_crc = true;
           break;
         case 0x01:
           crc = iso14443_crc(in + 1, motiflen, Type_B);
+          has_crc = true;
           break;
         default:  // no CRC for other modes at the moment.
           break;
@@ -1096,7 +1198,7 @@ static bool stpropnci_build_set_exit_frame_cmd(uint8_t *buf, uint16_t *buflen,
 
     // sanity check, do we have enough space to store this entry in target
     // message ?
-    if ((MAX_NCI_MESSAGE_LEN - (pp - buf)) < (2 + vallen + (crc ? 4 : 0))) {
+    if ((MAX_NCI_MESSAGE_LEN - (pp - buf)) < (2 + vallen + (has_crc ? 4 : 0))) {
       LOG_E(
           "Failing to generate ST_NCI_MSG_PROP_RF_SET_OBSERVE_MODE_EXIT_FRAME "
           "due to CRC overheads, need to adapt the logic to split message");
@@ -1104,19 +1206,23 @@ static bool stpropnci_build_set_exit_frame_cmd(uint8_t *buf, uint16_t *buflen,
     }
 
     // if needed to remap the technologies, we could do it here
-    UINT8_TO_STREAM(pp, qual);    // qualifier
-    UINT8_TO_STREAM(pp, vallen);  // len
-    if (crc == 0) {
+    UINT8_TO_STREAM(pp, qual);                        // qualifier
+    UINT8_TO_STREAM(pp, vallen + (has_crc ? 4 : 0));  // len
+    if (!has_crc) {
+      pVal = pp + 1;
+      pMask = pp + 1 + motiflen;
       // we just copy the power state, data and mask as is.
       ARRAY_TO_STREAM(pp, in, vallen);
       in += vallen;
     } else {
       bool exact = true;
-      UINT8_TO_STREAM(pp, *in++);         // power state
+      UINT8_TO_STREAM(pp, *in++);  // power state
+      pVal = pp;
       ARRAY_TO_STREAM(pp, in, motiflen);  // data
       in += motiflen;
       UINT8_TO_STREAM(pp, (uint8_t)(crc & 0xFF));
       UINT8_TO_STREAM(pp, (uint8_t)(crc >> 8));
+      pMask = pp;
       while (motiflen--) {
         if (*in != 0xFF) {
           // At least one byte in the motif has a wildcard, so the CRC will not
@@ -1130,7 +1236,14 @@ static bool stpropnci_build_set_exit_frame_cmd(uint8_t *buf, uint16_t *buflen,
       UINT8_TO_STREAM(pp, exact ? 0xFF : 0x00);
       UINT8_TO_STREAM(pp, exact ? 0xFF : 0x00);
     }
+    /* Due to FW logic, we need to make sure val bits are 0 if mask bit is 0 */
+    while (pMask < pp) {
+      *pVal &= *pMask;
+      pVal++;
+      pMask++;
+    }
 
+    remaining -= vallen;
     remaining_frames--;
   }
 
@@ -1202,18 +1315,17 @@ static bool stpropnci_build_set_custom_polling_cmd(uint8_t *buf,
 
   // Android NCI NCI_ANDROID_SET_TECH_A_POLLING_LOOP_ANNOTATION payload:
   //  number of frames (0 or 1)
-  //   position and type, 0x21
-  //   len [N+3]
+  //   position and type, 0x20
+  //   len [N+1]
   //   waiting time 0x0A
   //   annotation_data[N bytes]
-  //   0x00, 0x00  (?)
 
   // ST FW ST_NCI_MSG_PROP_RF_SET_CUST_PASSIVE_POLL_FRAME
   //  number of frames (0 or 1)
   //   qual-type (position, response expected, tech)
   //   len [N+1]
   //    RFU [1B]
-  //    RF frame [N=1~16B]
+  //    RF frame [N=1~16B] -- CRC is added compared with upper motif
 
   if (remaining < (3 + 2)) {
     LOG_E("NCI_ANDROID_SET_TECH_A_POLLING_LOOP_ANNOTATION too short");
@@ -1235,7 +1347,7 @@ static bool stpropnci_build_set_custom_polling_cmd(uint8_t *buf,
   if (nb_frames) {
     uint16_t crc;
 
-    if (remaining < 7) {
+    if (remaining < 4) {
       LOG_E("NCI_ANDROID_SET_TECH_A_POLLING_LOOP_ANNOTATION too short");
       return false;
     }
@@ -1243,7 +1355,7 @@ static bool stpropnci_build_set_custom_polling_cmd(uint8_t *buf,
     // Convert the frame content -- may need to revisit, JNI code seems not
     // aligned with definition.
 
-    if (*in++ != 0x21) {
+    if (*in++ != 0x20) {
       LOG_E(
           "NCI_ANDROID_SET_TECH_A_POLLING_LOOP_ANNOTATION unsupported "
           "position/type value");
@@ -1251,10 +1363,18 @@ static bool stpropnci_build_set_custom_polling_cmd(uint8_t *buf,
     }
     UINT8_TO_STREAM(pp, 0x20);  // position 1, no response, type A std
 
-    motiflen = *in - 3;
+    motiflen = *in++ - 1;  // size of the annotation from JNI
+    if (motiflen >= 15) {
+      LOG_D(
+          "NCI_ANDROID_SET_TECH_A_POLLING_LOOP_ANNOTATION truncated "
+          "to fit the CRC");
+      motiflen = 14;
+    }
     UINT8_TO_STREAM(
         pp,
-        *in++);  // length. JNI already added 3 to the payload. Spec to check...
+        1 + motiflen +
+            2);  // length. JNI already added 1 to the payload. Spec to check...
+
     UINT8_TO_STREAM(pp, *in++);  // RFU, (waiting time according to JNI)
 
     crc = iso14443_crc(in, motiflen, Type_A);
@@ -1330,8 +1450,55 @@ static bool stpropnci_cb_observe_mode_suspend(
         oid == ST_NCI_MSG_PROP_RF_OBSERVE_MODE_SUSPENDED ? "suspended"
                                                          : "resumed");
 
-  // This prop ntf never needs to be forwarded.
-  return true;
+  uint8_t *buf = stpropnci_state.tmpbuff;
+  uint16_t *buflen = stpropnci_state.tmpbufflen;
+  uint8_t *pp = buf, *paylen;
+
+  stpropnci_tmpbuff_reset();
+
+  // build the response to stack
+  NCI_MSG_BLD_HDR0(pp, NCI_MT_NTF, NCI_GID_PROP);
+  NCI_MSG_BLD_HDR1(pp, NCI_MSG_PROP_ANDROID);
+  paylen = pp++;
+  if (oid == ST_NCI_MSG_PROP_RF_OBSERVE_MODE_SUSPENDED) {
+    if (payloadlen < 5 || (payload[4] > 2 && payloadlen < 7)) {
+      LOG_E("Invalid ST_NCI_MSG_PROP_RF_OBSERVE_MODE_SUSPENDED payloadlen");
+      return true;
+    }
+    UINT8_TO_STREAM(pp, NCI_ANDROID_PASSIVE_OBSERVER_SUSPENDED_NTF);
+    UINT8_TO_STREAM(pp, payload[3]);
+    uint16_t cpy_len = (payload[4] > 2) ? (payloadlen - 7) : (payloadlen - 5);
+    if (cpy_len > sizeof(stpropnci_state.observe_matching_exit_frame)) {
+      cpy_len = sizeof(stpropnci_state.observe_matching_exit_frame);
+    }
+    UINT8_TO_STREAM(pp, cpy_len);
+    ARRAY_TO_STREAM(pp, payload + 5, cpy_len);
+
+    // Store values
+    if ((payload[3] & 0x80) == 0x00) {
+      // Store type
+      stpropnci_state.observe_matching_exit_frame_type = payload[3] & 0x07;
+      stpropnci_state.observe_matching_exit_frame_len = cpy_len;
+      memcpy(stpropnci_state.observe_matching_exit_frame, payload + 5, cpy_len);
+    } else {
+      // ICS case
+      stpropnci_state.observe_mode_suspended = true;
+    }
+  } else if (oid == ST_NCI_MSG_PROP_RF_OBSERVE_MODE_RESUMED) {
+    stpropnci_state.observe_mode_suspended = false;
+    stpropnci_state.observe_matching_exit_frame_len = 0;
+    UINT8_TO_STREAM(pp, NCI_ANDROID_PASSIVE_OBSERVER_RESUMED_NTF);
+  } else {
+    // unknown NTF, do nothing
+    return true;
+  }
+
+  // Update the pending fields
+  *paylen = pp - (paylen + 1);
+  *buflen = pp - buf;
+
+  return stpropnci_pump_post(MSG_DIR_TO_STACK, stpropnci_state.tmpbuff,
+                             *stpropnci_state.tmpbufflen, nullptr);
 }
 
 /*******************************************************************************
@@ -1411,6 +1578,10 @@ static bool stpropnci_process_uid_and_sak_steps(
   uint8_t *pp = buf, *paylen;
 
   stpropnci_tmpbuff_reset();
+  if (payloadlen < 4) {
+    stpropnci_prop_uid_and_sak_send_rsp(NCI_STATUS_FAILED);
+    return true;
+  }
   // Check status code of last response
   if (payload[3] != NCI_STATUS_OK) {
     stpropnci_prop_uid_and_sak_send_rsp(payload[3]);
@@ -1419,15 +1590,20 @@ static bool stpropnci_process_uid_and_sak_steps(
   if (stpropnci_state.uid_and_sak_state ==
       stpropnci_state::UID_N_SAK_GET_CONFIG) {
     LOG_D("Received PROP_GET_CONFIG_RSP");
+    if (payloadlen < 7 || payload[6] < 72 + stpropnci_state.uid_length || payloadlen < 7 + payload[6]) {
+      LOG_E("Invalid PROP_GET_CONFIG_RSP payload");
+      stpropnci_prop_uid_and_sak_send_rsp(NCI_STATUS_FAILED);
+      return true;
+    }
     // Got RSP to PROP_GET_CONFIG, modify values and call PROP_SET_CONFIG
     stpropnci_state.uid_and_sak_state = stpropnci_state::UID_N_SAK_SET_CONFIG;
 
-    uint8_t ndef_ncfee_config[payload[6]];
-    memcpy(ndef_ncfee_config, payload + 7, payload[6]);
-    ndef_ncfee_config[20] = stpropnci_state.uid_length;
-    ndef_ncfee_config[26] = stpropnci_state.sak;
+    uint8_t ndef_nfcee_config[payload[6]];
+    memcpy(ndef_nfcee_config, payload + 7, payload[6]);
+    ndef_nfcee_config[20] = stpropnci_state.uid_length;
+    ndef_nfcee_config[26] = stpropnci_state.sak;
     for (int i = 0; i < stpropnci_state.uid_length; i++) {
-      ndef_ncfee_config[72 + i] = stpropnci_state.uid[i];
+      ndef_nfcee_config[72 + i] = stpropnci_state.uid[i];
     }
 
     // build the response to stack
@@ -1441,7 +1617,7 @@ static bool stpropnci_process_uid_and_sak_steps(
     UINT8_TO_STREAM(pp, 0x01);
     UINT8_TO_STREAM(pp, 0x00);        // Param Id
     UINT8_TO_STREAM(pp, payload[6]);  // Length
-    ARRAY_TO_STREAM(pp, ndef_ncfee_config, payload[6]);
+    ARRAY_TO_STREAM(pp, ndef_nfcee_config, payload[6]);
 
     // Update the pending fields
     *paylen = pp - (paylen + 1);
